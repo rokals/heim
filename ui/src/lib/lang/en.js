@@ -1979,4 +1979,5 @@ export default {
   "Télécharger le journal technique": "Download the technical log",
   "Les avertissements et erreurs de Heim, gardés même après un redémarrage : utile pour comprendre un souci.": "Heim's warnings and errors, kept even after a restart: useful to understand a problem.",
   "En veille l'écran passe au noir, mais ce modèle ne laisse pas Heim couper son rétroéclairage : il reste faiblement éclairé.": "When asleep the screen goes black, but this model doesn't let Heim turn off its backlight: it stays dimly lit.",
+  "{n} appareils ne répondent pas : {list}. Vérifiez qu'ils sont alimentés.": "{n} devices aren't responding: {list}. Check that they're powered.",
 };

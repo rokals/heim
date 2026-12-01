@@ -386,7 +386,8 @@ impl Registry {
                 source,
             } => {
                 if let Some(entity) = self.entities.get_mut(&entity_id) {
-                    if entity.meta.domain.physical() {
+                    let already = entity.state.as_ref().is_some_and(|s| target.matches(s));
+                    if entity.meta.domain.physical() && !already {
                         entity.desired = Some(Desired {
                             target,
                             since: Utc::now(),
@@ -521,6 +522,15 @@ impl Registry {
             new.last_seen = Some(now);
         }
 
+        // Une commande est confirmée dès que l'appareil donne l'état demandé, même s'il était
+        // déjà dans cet état (sinon « ne répond pas » pour une lampe déjà éteinte).
+        if entity
+            .desired
+            .as_ref()
+            .is_some_and(|d| d.target.matches(&new))
+        {
+            entity.desired = None;
+        }
         if !significant {
             // On garde l'info en mémoire, sans réveiller tout le monde ni écrire sur la carte SD.
             entity.state = Some(new);
@@ -579,7 +589,10 @@ impl Registry {
                 }
             }
         };
-        if entity.meta.domain.physical() {
+        // Déjà dans l'état demandé : l'appareil n'a rien à confirmer (beaucoup ne répondent
+        // pas quand rien ne change, Tuya surtout).
+        let already = entity.state.as_ref().is_some_and(|s| target.matches(s));
+        if entity.meta.domain.physical() && !already {
             entity.desired = Some(Desired {
                 target: target.clone(),
                 since: Utc::now(),
