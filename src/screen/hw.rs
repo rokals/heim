@@ -83,6 +83,24 @@ impl Fb {
         })
     }
 
+    /// Éteint (`false`) ou rallume l'affichage par le pilote (FBIOBLANK). Selon l'écran, cela
+    /// coupe aussi le rétroéclairage ; sinon c'est `heim-system` qui s'en charge.
+    pub fn power(&self, on: bool) {
+        use std::os::fd::AsRawFd;
+        const FBIOBLANK: libc::c_ulong = 0x4611;
+        const FB_BLANK_UNBLANK: libc::c_int = 0;
+        const FB_BLANK_POWERDOWN: libc::c_int = 4;
+        let mode = if on {
+            FB_BLANK_UNBLANK
+        } else {
+            FB_BLANK_POWERDOWN
+        };
+        // SAFETY : ioctl sur un descripteur de framebuffer ouvert, argument entier.
+        unsafe {
+            libc::ioctl(self.file.as_raw_fd(), FBIOBLANK as _, mode);
+        }
+    }
+
     /// Envoie l'image (RGB565, taille logique `w` × h) à l'écran, tournée selon `rot`.
     pub fn show(&self, px: &[u16], w: i32, rot: super::Rot) -> std::io::Result<()> {
         use std::os::unix::fs::FileExt;
@@ -162,4 +180,9 @@ pub fn spawn_touch(dev: PathBuf, tx: tokio::sync::mpsc::Sender<Touch>) {
             }
         }
     });
+}
+
+/// Le rétroéclairage est-il pilotable (une entrée dans /sys/class/backlight) ?
+pub fn has_backlight() -> bool {
+    std::fs::read_dir("/sys/class/backlight").is_ok_and(|mut d| d.next().is_some())
 }

@@ -509,7 +509,13 @@ impl Core {
                 .iter()
                 .find_map(|p| std::fs::read_to_string(p).ok())
                 .is_some_and(|c| !c.contains("vt.global_cursor_default=0"));
-            let stale = rot != Some(screen::NATIVE_ROTATE as u64) || console_left;
+            // Avant la 0.22.2 : l'invite de connexion de tty1 pouvait s'afficher par-dessus Heim.
+            let getty_left = cfg!(target_os = "linux")
+                && std::path::Path::new("/etc/systemd/system").exists()
+                && std::fs::read_link("/etc/systemd/system/getty@tty1.service")
+                    .map(|t| t != std::path::Path::new("/dev/null"))
+                    .unwrap_or(true);
+            let stale = rot != Some(screen::NATIVE_ROTATE as u64) || console_left || getty_left;
             if rot.is_some() && stale && st["pending"] != true {
                 let _ = screen::request_overlay(&self.data_dir, &s);
             }

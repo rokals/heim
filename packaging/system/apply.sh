@@ -19,6 +19,8 @@ install -m 644 "$S/heim-journald.conf" /etc/systemd/journald.conf.d/heim.conf
 install -m 644 "$S/99-heim-zigbee.rules" /etc/udev/rules.d/99-heim-zigbee.rules
 systemctl daemon-reload
 systemctl enable heim-system.path >/dev/null 2>&1 || true
+# 0.22.2 : le chemin surveille aussi display.power (veille de l'écran) : à relire tout de suite.
+systemctl restart heim-system.path >/dev/null 2>&1 || true
 # 0.19 : le chemin surveille aussi display.request (écran) ; relu au prochain démarrage.
 systemctl restart polkit 2>/dev/null || true
 

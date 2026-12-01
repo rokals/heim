@@ -102,6 +102,9 @@
         <option value="0">{tr("Jamais")}</option>
       </select>
     </label>
+    {#if st.framebuffer && st.backlight === false}
+      <p class="muted note">{tr("En veille l'écran passe au noir, mais ce modèle ne laisse pas Heim couper son rétroéclairage : il reste faiblement éclairé.")}</p>
+    {/if}
     <button class="btn quiet" disabled={busy || !st.framebuffer} onclick={() => save({ recalibrate: true }, tr("Touchez les croix sur l'écran"))}>
       {tr("Refaire le réglage du tactile")}
     </button>
@@ -151,6 +154,11 @@
 
   .bad .led {
     background: var(--alert);
+  }
+
+  .note {
+    margin: 0;
+    font-size: 13px;
   }
 
   .field {

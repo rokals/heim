@@ -177,6 +177,25 @@ pub fn request_overlay(data: &Path, s: &ScreenSettings) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Allume ou éteint le rétroéclairage : demandé à `heim-system` (root), car Heim ne peut pas
+/// écrire dans /sys.
+pub fn request_backlight(data: &Path, on: bool) {
+    let _ = std::fs::write(
+        data.join("display.power"),
+        if on { "on\n" } else { "off\n" },
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn hw_backlight() -> bool {
+    hw::has_backlight()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn hw_backlight() -> bool {
+    false
+}
+
 /// L'état pour Réglages › Écrans.
 pub fn status(data: &Path, s: &ScreenSettings) -> Value {
     let result = std::fs::read_to_string(data.join("display.result")).unwrap_or_default();
@@ -205,6 +224,7 @@ pub fn status(data: &Path, s: &ScreenSettings) -> Value {
         "framebuffer": fb,
         "touch": touch,
         "pending": data.join("display.request").exists(),
+        "backlight": cfg!(target_os = "linux") && hw_backlight(),
         "applied": applied,
         "applied_rotate": get("rotate").and_then(|r| r.parse::<u16>().ok()),
         "result": get("status"),
