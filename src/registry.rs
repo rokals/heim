@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -387,7 +387,7 @@ impl Registry {
             } => {
                 if let Some(entity) = self.entities.get_mut(&entity_id) {
                     let already = entity.state.as_ref().is_some_and(|s| target.matches(s));
-                    if entity.meta.domain.physical() && !already {
+                    if Self::expects_reply(entity) && !already {
                         entity.desired = Some(Desired {
                             target,
                             since: Utc::now(),
@@ -592,7 +592,7 @@ impl Registry {
         // Déjà dans l'état demandé : l'appareil n'a rien à confirmer (beaucoup ne répondent
         // pas quand rien ne change, Tuya surtout).
         let already = entity.state.as_ref().is_some_and(|s| target.matches(s));
-        if entity.meta.domain.physical() && !already {
+        if Self::expects_reply(entity) && !already {
             entity.desired = Some(Desired {
                 target: target.clone(),
                 since: Utc::now(),
@@ -635,6 +635,22 @@ impl Registry {
             entity: Arc::new(view.clone()),
         });
         Ok(view)
+    }
+
+    /// Rangé (« je ne l'utilise plus ») ou injoignable depuis plus de 24 h : on lui envoie
+    /// toujours les ordres, mais on n'attend plus de réponse (pas de « ne répond pas »). Il
+    /// redevient normal dès qu'il redonne signe de vie.
+    fn expects_reply(entity: &Entity) -> bool {
+        if entity.meta.hidden || !entity.meta.domain.physical() {
+            return false;
+        }
+        match &entity.state {
+            Some(s) if !s.available => {
+                let last = s.last_seen.unwrap_or(s.last_changed);
+                Utc::now() - last < TimeDelta::hours(24)
+            }
+            _ => true,
+        }
     }
 
     fn sweep_desired(&mut self) {

@@ -20,7 +20,7 @@
     { id: 'battery', label: tr("Piles") },
     { id: 'signal', label: tr("Signal") },
     { id: 'offline', label: tr("Injoignables") },
-    { id: 'hidden', label: tr("Masqués") },
+    { id: 'hidden', label: tr("Rangés") },
   ];
 
   let filter = $state('all');
@@ -29,6 +29,18 @@
   let pairing = $state(location.hash.endsWith('/ajouter'));
 
   onMount(refreshEntities);
+
+  // Lien direct vers une fiche (« #appareils/<appareil> », depuis une notification).
+  $effect(() => {
+    const m = location.hash.match(/^#appareils\/(.+)$/);
+    if (!m || m[1] === 'ajouter' || open) return;
+    const key = decodeURIComponent(m[1]);
+    const d = devices.find((x) => x.key === key);
+    if (d) {
+      if (d.hidden) filter = 'hidden';
+      open = d;
+    }
+  });
 
   const devices = $derived(
     groupDevices(Object.values(home.entities)).map((d) => ({

@@ -508,10 +508,16 @@ pub fn spawn(w: Watch) {
         let mut bands: HashMap<&'static str, Band> = HashMap::new();
         let mut restarts: HashMap<String, u32> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut n: u64 = 0;
         loop {
             tick.tick().await;
             check_box(&box_w, &mut bands);
             check_plugins(&box_w, &mut restarts);
+            // Les appareils disparus : une fois par heure suffit.
+            if n.is_multiple_of(60) {
+                check_dormant(&box_w).await;
+            }
+            n += 1;
         }
     });
     // Les alertes de consommation : à chaque nouvelle valeur, et chaque minute pour les durées.
@@ -629,6 +635,69 @@ fn check_box(w: &Watch, bands: &mut HashMap<&'static str, Band>) {
             },
             push,
         );
+    }
+}
+
+/// Injoignable depuis 7 jours : Heim propose une fois de le ranger. La note se règle seule
+/// quand l'appareil revient ou qu'il est rangé.
+const DORMANT_DAYS: i64 = 7;
+
+async fn check_dormant(w: &Watch) {
+    let now = Utc::now();
+    // Un appareil = ses entités ; il est « disparu » si toutes sont injoignables depuis 7 j.
+    let mut devices: HashMap<String, (String, bool, bool)> = HashMap::new();
+    for e in w.registry.snapshot().await {
+        if !e.meta.domain.physical()
+            && !matches!(
+                e.meta.domain,
+                crate::model::Domain::Sensor | crate::model::Domain::BinarySensor
+            )
+        {
+            continue;
+        }
+        if e.meta.integration == "virtual" {
+            continue;
+        }
+        let key = e
+            .meta
+            .device_id
+            .clone()
+            .unwrap_or_else(|| e.meta.entity_id.clone());
+        let gone = e.state.as_ref().is_some_and(|s| {
+            !s.available
+                && now - s.last_seen.unwrap_or(s.last_changed) > TimeDelta::days(DORMANT_DAYS)
+        });
+        let entry = devices
+            .entry(key)
+            .or_insert((e.meta.name.clone(), true, false));
+        entry.1 &= gone;
+        entry.2 |= e.meta.hidden;
+    }
+    for (key, (name, gone, hidden)) in devices {
+        let note = format!("device.dormant.{key}");
+        if gone && !hidden {
+            if !w.center.is_active(&note) {
+                w.center.post(NewNote {
+                    key: Some(note),
+                    kind: Kind::Device,
+                    level: Level::Info,
+                    title: Some(format!("« {name} » ne répond plus depuis {DORMANT_DAYS} jours")),
+                    message: "Si tu ne l'utilises plus, range-le : il ne sera plus signalé ni compté dans les injoignables. Touche ici pour ouvrir sa fiche.".into(),
+                    open: Some(format!("#appareils/{key}")),
+                    admin: false,
+                    only: Vec::new(),
+                });
+            }
+        } else if w.center.is_active(&note) {
+            w.center.resolve(
+                &note,
+                Some(if hidden {
+                    "Rangé.".into()
+                } else {
+                    "Il répond de nouveau.".into()
+                }),
+            );
+        }
     }
 }
 

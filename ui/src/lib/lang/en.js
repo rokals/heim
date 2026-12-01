@@ -1980,4 +1980,9 @@ export default {
   "Les avertissements et erreurs de Heim, gardés même après un redémarrage : utile pour comprendre un souci.": "Heim's warnings and errors, kept even after a restart: useful to understand a problem.",
   "En veille l'écran passe au noir, mais ce modèle ne laisse pas Heim couper son rétroéclairage : il reste faiblement éclairé.": "When asleep the screen goes black, but this model doesn't let Heim turn off its backlight: it stays dimly lit.",
   "{n} appareils ne répondent pas : {list}. Vérifiez qu'ils sont alimentés.": "{n} devices aren't responding: {list}. Check that they're powered.",
+  "Remettre en service": "Put back in service",
+  "Je ne l'utilise plus": "I no longer use it",
+  "Caché partout, plus d'alertes ni de « ne répond pas » ; gardé avec son nom et sa pièce si tu le rebranches": "Hidden everywhere, no more alerts or “not responding”; kept with its name and room if you plug it back in",
+  "{name} est rangé : plus d'alertes. Appareils › Rangés pour le retrouver.": "{name} is put away: no more alerts. Devices › Put away to find it.",
+  "Rangés": "Put away",
 };
