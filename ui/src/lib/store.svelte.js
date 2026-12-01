@@ -336,8 +336,10 @@ function handle(ev) {
       break;
     }
     case 'command_timeout': {
-      const name = home.entities[ev.entity_id]?.name || ev.entity_id;
-      toast(tr("{name} ne répond pas. Vérifiez qu'il est alimenté.", { name }), 'alert');
+      // Un groupe ou une scène : un seul message pour tous les appareils muets.
+      silent.push(home.entities[ev.entity_id]?.name || ev.entity_id);
+      clearTimeout(silentTimer);
+      silentTimer = setTimeout(flushSilent, 800);
       clearPending(ev.entity_id);
       break;
     }
@@ -694,4 +696,19 @@ export async function centerSeen() {
   if (!home.center?.unread) return;
   home.center.unread = 0;
   await api('/center/seen', { method: 'POST' }).catch(() => {});
+}
+
+// ---- Appareils muets : un seul message --------------------------------------------------
+
+let silent = [];
+let silentTimer;
+function flushSilent() {
+  const names = [...new Set(silent)];
+  silent = [];
+  if (names.length === 1) {
+    toast(tr("{name} ne répond pas. Vérifiez qu'il est alimenté.", { name: names[0] }), 'alert');
+  } else if (names.length > 1) {
+    const shown = names.slice(0, 4).join(', ') + (names.length > 4 ? '…' : '');
+    toast(tr("{n} appareils ne répondent pas : {list}. Vérifiez qu'ils sont alimentés.", { n: names.length, list: shown }), 'alert');
+  }
 }
