@@ -140,7 +140,7 @@
     saving = true;
     try {
       await updateDevice(device, { name, room: room.trim(), ...extra }, nameTarget);
-      toast(extra.hidden ? tr("{name} est masqué. Réglages pour le retrouver.", { name }) : tr("Modifications enregistrées"));
+      toast(extra.hidden ? tr("{name} est rangé : plus d'alertes. Appareils › Rangés pour le retrouver.", { name }) : tr("Modifications enregistrées"));
       onclose();
     } catch (e) {
       toast(e.message, 'alert');
@@ -247,9 +247,9 @@
         <div class="row">
           <button class="btn" type="submit" disabled={saving}>{tr("Enregistrer")}</button>
           {#if device.hidden}
-            <button class="btn quiet" type="button" disabled={saving} onclick={() => save({ hidden: false })}>{tr("Afficher à nouveau")}</button>
+            <button class="btn quiet" type="button" disabled={saving} onclick={() => save({ hidden: false })}>{tr("Remettre en service")}</button>
           {:else}
-            <button class="btn quiet" type="button" disabled={saving} onclick={() => save({ hidden: true })}>{tr("Masquer")}</button>
+            <button class="btn quiet" type="button" disabled={saving} onclick={() => save({ hidden: true })} title={tr("Caché partout, plus d'alertes ni de « ne répond pas » ; gardé avec son nom et sa pièce si tu le rebranches")}>{tr("Je ne l'utilise plus")}</button>
           {/if}
           {#if currentBoard() && !currentBoard().auto && boardRights().add && !onDashboard && !device.hidden && !device.sirens?.length}
             <button class="btn quiet" type="button" onclick={addToHome}>{tr("Ajouter à l'accueil")}</button>
