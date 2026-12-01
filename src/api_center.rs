@@ -81,3 +81,60 @@ pub async fn put_settings(
         .map_err(bad_request)?;
     Ok(Json(input))
 }
+
+/// Les mises à jour à faire, épinglées en haut de l'onglet Système : Heim, les extensions
+/// (plugins du store), les fichiers système de la box.
+pub async fn pinned(State(app): State<AppState>) -> impl IntoResponse {
+    let core = app.core();
+    let mut list = Vec::new();
+    let up = core.updater.status();
+    if let Some(latest) = up.latest.as_ref().filter(|_| up.available) {
+        list.push(json!({
+            "kind": "heim",
+            "title": format!("Heim {}", latest.version),
+            "message": format!("Version installée : {}", up.current),
+            "installing": up.installing,
+            "can_install": up.can_install,
+            "blocker": up.install_blocker,
+            "open": "#reglages/systeme",
+        }));
+    }
+    let installed: crate::plugins::PluginsSettings = core
+        .settings
+        .get(crate::plugins::SETTINGS_KEY)
+        .unwrap_or_default();
+    let store = core
+        .plugins
+        .store(crate::api_plugins::store_url(core, &installed).as_deref())
+        .await;
+    for (id, p) in &installed.installed {
+        if p.builtin || p.source.is_none() {
+            continue;
+        }
+        let have = p.manifest.as_ref().and_then(|m| m.version.clone());
+        let Some(m) = store.iter().find(|m| &m.id == id) else {
+            continue;
+        };
+        if let (Some(new), Some(have)) = (&m.version, &have)
+            && crate::update::newer(new, have)
+        {
+            list.push(json!({
+                "kind": "plugin",
+                "id": id,
+                "title": format!("{} {new}", m.display_name("fr")),
+                "message": format!("Version installée : {have}"),
+                "open": format!("#reglages/integrations/plugin:{id}"),
+            }));
+        }
+    }
+    let sys = crate::sysfiles::status(&core.data_dir);
+    if sys["managed"] == true && sys["status"] == "failed" {
+        list.push(json!({
+            "kind": "system",
+            "title": "Fichiers système de la box",
+            "message": sys["message"].as_str().unwrap_or("la dernière mise à jour n'a pas abouti"),
+            "open": "#reglages/systeme",
+        }));
+    }
+    Json(list)
+}

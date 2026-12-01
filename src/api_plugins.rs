@@ -15,7 +15,7 @@ fn lang(headers: &axum::http::HeaderMap) -> String {
     crate::api::lang_of(headers).to_string()
 }
 
-fn store_url(core: &Core, s: &PluginsSettings) -> Option<String> {
+pub fn store_url(core: &Core, s: &PluginsSettings) -> Option<String> {
     s.store_url.clone().or_else(|| {
         let up: crate::update::UpdateSettings = core
             .settings
