@@ -156,7 +156,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup || true
           sudo docker image prune --all --force || true
           df -h /
-      - uses: usimd/pi-gen-action@v1
+      - uses: usimd/pi-gen-action@v2
         id: build
         env:
           # La construction Docker de pi-gen n'a pas git sous la main : on ne lui demande pas
