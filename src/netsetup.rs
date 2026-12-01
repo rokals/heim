@@ -382,6 +382,17 @@ impl NetSetup {
         self.refresh().await;
     }
 
+    /// Un Wi-Fi de la maison est-il enregistré (autre que « Heim-XXXX ») ?
+    async fn has_saved_wifi(&self) -> bool {
+        nmcli(&["-t", "-f", "TYPE,NAME", "connection", "show"])
+            .await
+            .map(|t| {
+                t.lines()
+                    .any(|l| l.starts_with("802-11-wireless:") && !l.ends_with(AP_CONNECTION))
+            })
+            .unwrap_or(false)
+    }
+
     pub async fn stop_hotspot(&self) {
         let _ = nmcli(&["connection", "down", AP_CONNECTION]).await;
     }
@@ -477,6 +488,9 @@ impl NetSetup {
             tokio::time::sleep(Duration::from_secs(40)).await;
             let mut offline_since: Option<Instant> = None;
             let mut hotspot_since: Option<Instant> = None;
+            let mut nudged: Option<Instant> = None;
+            // Essais du Wi-Fi connu depuis l'ouverture de « Heim-XXXX » : de plus en plus espacés.
+            let mut tries: u32 = 0;
             let mut first = true;
             loop {
                 let st = me.refresh().await;
@@ -484,14 +498,26 @@ impl NetSetup {
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     continue;
                 }
+                let saved = me.has_saved_wifi().await;
                 match st.mode.as_str() {
                     "ethernet" | "wifi" => {
                         offline_since = None;
                         hotspot_since = None;
+                        tries = 0;
                     }
                     "none" => {
                         let since = *offline_since.get_or_insert_with(Instant::now);
-                        if first || since.elapsed() > Duration::from_secs(15 * 60) {
+                        // Après une coupure de courant, la box internet met plusieurs minutes à
+                        // revenir : on relance NetworkManager toutes les 2 min (il cesse de
+                        // réessayer seul après quelques échecs), sans ouvrir « Heim-XXXX ».
+                        if saved && nudged.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                            nudged = Some(Instant::now());
+                            tracing::info!("Wi-Fi absent : nouvel essai du réseau connu");
+                            let _ = nmcli(&["device", "connect", "wlan0"]).await;
+                        }
+                        // Au premier démarrage (aucun Wi-Fi connu), tout de suite ; sinon après
+                        // 15 min sans réseau.
+                        if (first && !saved) || since.elapsed() > Duration::from_secs(15 * 60) {
                             if let Err(e) = me.start_hotspot().await {
                                 tracing::warn!("réseau Heim impossible à ouvrir : {e}");
                             }
@@ -499,20 +525,15 @@ impl NetSetup {
                         }
                     }
                     "hotspot" => {
-                        // Toutes les 10 min sans personne dans l'assistant : on retente le Wi-Fi connu.
+                        // Sans personne dans l'assistant, on retente le Wi-Fi connu : après 2 min,
+                        // puis 4, 8… jusqu'à toutes les 10 min.
                         let since = *hotspot_since.get_or_insert_with(Instant::now);
-                        let has_saved = nmcli(&["-t", "-f", "TYPE,NAME", "connection", "show"])
-                            .await
-                            .map(|t| {
-                                t.lines().any(|l| {
-                                    l.starts_with("802-11-wireless:") && !l.ends_with(AP_CONNECTION)
-                                })
-                            })
-                            .unwrap_or(false);
-                        if has_saved
-                            && since.elapsed() > Duration::from_secs(600)
-                            && me.idle_for() > Duration::from_secs(600)
+                        let wait = Duration::from_secs((120u64 << tries.min(3)).min(600));
+                        if saved
+                            && since.elapsed() > wait
+                            && me.idle_for() > Duration::from_secs(300)
                         {
+                            tries += 1;
                             tracing::info!("nouvel essai du Wi-Fi connu");
                             me.stop_hotspot().await;
                             tokio::time::sleep(Duration::from_secs(90)).await;

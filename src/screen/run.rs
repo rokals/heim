@@ -172,7 +172,10 @@ impl Screen {
                         self.mode = Mode::Asleep;
                         dirty = true;
                     } else {
-                        dirty |= matches!(self.mode, Mode::Tiles); // l'heure
+                        // L'heure ; et, même en veille, on repeint : la console de Linux peut
+                        // écrire par-dessus (son invite de connexion se réaffiche à chaque
+                        // changement de réseau).
+                        dirty |= matches!(self.mode, Mode::Tiles | Mode::Asleep);
                     }
                 }
             }
@@ -323,6 +326,13 @@ impl Screen {
         self.pages = shown.len().div_ceil(per).max(1);
         self.page = self.page.min(self.pages - 1);
         let now = chrono::Local::now().format("%H:%M").to_string();
+        // Sans réseau, l'écran le dit : c'est souvent la seule chose qu'on voit de la box.
+        let net = self.core.netsetup.state();
+        let board_name = match net.mode.as_str() {
+            "hotspot" => format!("⚠ Wi-Fi « {} » ouvert", net.hotspot_ssid),
+            "none" => "⚠ Pas de réseau".to_string(),
+            _ => board_name,
+        };
         let tiles: Vec<Tile> = shown
             .iter()
             .skip(self.page * per)

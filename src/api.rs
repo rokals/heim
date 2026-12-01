@@ -286,6 +286,7 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route("/update/install", post(more::install_update))
         .route("/system/restart", post(more::restart))
         .route("/system/reboot", post(life::reboot))
+        .route("/system/log", get(life::system_log))
         .route(
             "/screen/local",
             get(more::get_screen_local).put(more::put_screen_local),

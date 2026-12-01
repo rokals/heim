@@ -165,6 +165,10 @@
       </form>
       <label class="check"><input type="checkbox" checked={up.settings.auto_check} onchange={(e) => saveSettings({ auto_check: e.currentTarget.checked })} /> {tr("Vérifier toute seule deux fois par jour et prévenir les admins")}</label>
       <label class="check"><input type="checkbox" checked={up.settings.reboot_after ?? true} onchange={(e) => saveSettings({ reboot_after: e.currentTarget.checked })} /> {tr("Redémarrer toute la box après une mise à jour (Zigbee, broker et plugins repartent proprement)")}</label>
+      <p class="log">
+        <a class="btn quiet" href="/api/system/log" download="heim-journal.txt">{tr("Télécharger le journal technique")}</a>
+        <small class="muted">{tr("Les avertissements et erreurs de Heim, gardés même après un redémarrage : utile pour comprendre un souci.")}</small>
+      </p>
       <label class="check"><input type="checkbox" checked={up.settings.prereleases} onchange={(e) => saveSettings({ prereleases: e.currentTarget.checked })} /> {tr("Proposer aussi les versions d'essai")}</label>
     </details>
     {#if up.system?.managed}
@@ -216,6 +220,13 @@
 {/if}
 
 <style>
+  .log {
+    display: grid;
+    gap: 4px;
+    justify-items: start;
+    margin-top: 12px;
+  }
+
   .power {
     flex-wrap: wrap;
   }
