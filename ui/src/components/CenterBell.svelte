@@ -15,8 +15,8 @@
 
   const KINDS = {
     update: { icon: 'restart', label: tr("Mise à jour") },
-    plugin: { icon: 'chip', label: tr("Plugin") },
-    system: { icon: 'sensor', label: tr("Box") },
+    plugin: { icon: 'chip', label: tr("Extension") },
+    system: { icon: 'sensor', label: tr("Système") },
     device: { icon: 'battery', label: tr("Appareil") },
     automation: { icon: 'flow', label: tr("Automatisme") },
     security: { icon: 'shield', label: tr("Alarme") },
@@ -28,7 +28,7 @@
     { id: 'all', label: tr("Tout") },
     { id: 'active', label: tr("En cours") },
     { id: 'house', label: tr("Maison"), kinds: ['device', 'security', 'presence', 'automation', 'message'] },
-    { id: 'box', label: tr("Box"), kinds: ['update', 'plugin', 'system'] },
+    { id: 'system', label: tr("Système"), kinds: ['update', 'plugin', 'system'] },
     { id: 'energy', label: tr("Consommation"), kinds: ['energy'] },
   ];
 
@@ -44,7 +44,34 @@
   const active = $derived(notes.filter((n) => n.key && !n.resolved));
   const urgent = $derived(active.some((n) => n.level === 'urgent'));
 
+  // Les mises à jour à faire (Heim, extensions, fichiers système), épinglées dans Système.
+  let pinned = $state([]);
+  let busyPin = $state(null);
+  async function loadPinned() {
+    if (!isAdmin()) return;
+    pinned = await api('/center/pinned').catch(() => []);
+  }
+
+  async function install(p) {
+    busyPin = p.kind + (p.id ?? '');
+    try {
+      if (p.kind === 'heim') {
+        await api('/update/install', { method: 'POST' });
+        toast(tr("Mise à jour lancée : Heim redémarre dans un instant"));
+      } else if (p.kind === 'plugin') {
+        await api('/plugins/install', { method: 'POST', body: { id: p.id } });
+        toast(tr("Extension mise à jour"));
+      }
+      await loadPinned();
+    } catch (e) {
+      toast(e.message, 'alert');
+    } finally {
+      busyPin = null;
+    }
+  }
+
   function show() {
+    loadPinned();
     const seen = home.center?.seen_at ? Date.parse(home.center.seen_at) : 0;
     fresh = new Set(notes.filter((n) => Date.parse(n.at) > seen).map((n) => n.id));
     open = true;
@@ -120,11 +147,33 @@
         <button role="tab" class="chip" class:on={filter === f.id} aria-selected={filter === f.id} onclick={() => (filter = f.id)}>
           {f.label}
           {#if f.id === 'active' && active.length}<b>{active.length}</b>{/if}
+          {#if f.id === 'system' && pinned.length}<b>{pinned.length}</b>{/if}
         </button>
       {/each}
     </div>
 
-    {#if !shown.length}
+    {#if filter === 'system' && pinned.length}
+      <h3 class="pin-title"><Icon name="restart" size={14} /> {tr("Mises à jour à faire")}</h3>
+      <ul class="list">
+        {#each pinned as p (p.kind + (p.id ?? ''))}
+          <li class="note pin">
+            <span class="ico"><Icon name={p.kind === 'plugin' ? 'chip' : p.kind === 'system' ? 'sensor' : 'restart'} size={18} /></span>
+            <button class="body" onclick={() => go(p)}>
+              <span class="top"><strong>{p.kind === 'plugin' ? `${tr("Extension")} · ` : ''}{p.title}</strong></span>
+              <span class="msg">{p.message}</span>
+              {#if p.kind === 'heim' && !p.can_install && p.blocker}<span class="live">{p.blocker}</span>{/if}
+            </button>
+            {#if (p.kind === 'heim' && p.can_install) || p.kind === 'plugin'}
+              <button class="btn small" disabled={busyPin !== null || p.installing} onclick={() => install(p)}>
+                {p.installing || busyPin === p.kind + (p.id ?? '') ? tr("En cours…") : tr("Installer")}
+              </button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if !shown.length && !(filter === 'system' && pinned.length)}
       <p class="empty">
         <Icon name="check" size={28} />
         <span>{filter === 'active' ? tr("Rien en cours : tout va bien.") : tr("Aucune notification.")}</span>
@@ -267,6 +316,25 @@
   .note.resolved {
     border-left-color: var(--moss);
     opacity: 0.8;
+  }
+
+  .note.pin {
+    align-items: center;
+    border-left-color: var(--ember);
+  }
+
+  .pin-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-transform: none;
+  }
+
+  .btn.small {
+    flex: none;
+    min-height: 36px;
+    padding: 0 14px;
+    font-size: 14px;
   }
 
   .note.fresh {

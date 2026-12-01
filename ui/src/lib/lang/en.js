@@ -1985,4 +1985,9 @@ export default {
   "Caché partout, plus d'alertes ni de « ne répond pas » ; gardé avec son nom et sa pièce si tu le rebranches": "Hidden everywhere, no more alerts or “not responding”; kept with its name and room if you plug it back in",
   "{name} est rangé : plus d'alertes. Appareils › Rangés pour le retrouver.": "{name} is put away: no more alerts. Devices › Put away to find it.",
   "Rangés": "Put away",
+  "Extension": "Extension",
+  "Mise à jour lancée : Heim redémarre dans un instant": "Update started: Heim restarts in a moment",
+  "Extension mise à jour": "Extension updated",
+  "Mises à jour à faire": "Updates to install",
+  "En cours…": "In progress…",
 };

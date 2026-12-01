@@ -190,6 +190,7 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
             get(crate::api_center::get_center).delete(crate::api_center::dismiss_all),
         )
         .route("/center/seen", post(crate::api_center::mark_seen))
+        .route("/center/pinned", get(crate::api_center::pinned))
         .route(
             "/center/settings",
             get(crate::api_center::get_settings).put(crate::api_center::put_settings),
@@ -509,7 +510,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Option<Role> {
         // Le centre de notifications : chacun voit (et marque lu) ce qui le concerne.
         ["center"] if get || del => Some(Role::Guest),
         ["center", "seen"] if post => Some(Role::Guest),
-        ["center", id] if del && *id != "settings" => Some(Role::Guest),
+        ["center", id] if del && *id != "settings" && *id != "pinned" => Some(Role::Guest),
         ["history", _] if get => Some(Role::Guest),
         ["logbook"] | ["groups"] if get => Some(Role::Member),
         ["entities", _, "battery_reset"] if post => Some(Role::Member),
