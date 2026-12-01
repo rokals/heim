@@ -29,6 +29,7 @@ pub mod center;
 pub mod dashboards;
 pub mod devices;
 pub mod effects;
+pub mod filelog;
 pub mod groups;
 pub mod history;
 pub mod i18n;

@@ -1976,4 +1976,6 @@ export default {
   "Sans chemin vers la clé pendant le scan": "No path to the stick during the scan",
   "Les appareils sur pile ne répondent que réveillés : ils peuvent apparaître sous leur dernier routeur connu.": "Battery devices only answer when awake: they may show under their last known router.",
   "Carte du réseau": "Network map",
+  "Télécharger le journal technique": "Download the technical log",
+  "Les avertissements et erreurs de Heim, gardés même après un redémarrage : utile pour comprendre un souci.": "Heim's warnings and errors, kept even after a restart: useful to understand a problem.",
 };

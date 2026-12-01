@@ -324,3 +324,21 @@ pub async fn duplicate_scene(
         .map(Json)
         .map_err(bad_request)
 }
+
+/// Le journal technique (avertissements et erreurs gardés sur la carte), en texte.
+pub async fn system_log(State(app): State<AppState>) -> impl IntoResponse {
+    let text = crate::filelog::tail(&app.core().data_dir, 400 * 1024);
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"heim-journal.txt\"",
+            ),
+        ],
+        text,
+    )
+}
