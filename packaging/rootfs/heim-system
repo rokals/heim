@@ -32,6 +32,14 @@ if [ -f "$DREQ" ]; then
           sed -i 's/ fbcon=map:0//; s/ vt.global_cursor_default=0//' "$CMD"
           [ "$model" != none ] && sed -i '1 s/$/ fbcon=map:0 vt.global_cursor_default=0/' "$CMD"
         fi
+        # Pas d'invite de connexion sur le petit écran (elle se réaffiche à chaque changement
+        # de réseau, par-dessus Heim) ; rendue quand l'écran est retiré.
+        if [ "$model" != none ]; then
+          systemctl mask --now getty@tty1.service >/dev/null 2>&1 || true
+        else
+          systemctl unmask getty@tty1.service >/dev/null 2>&1 || true
+          systemctl start getty@tty1.service >/dev/null 2>&1 || true
+        fi
         # Et tout de suite, sans attendre le redémarrage : plus de curseur qui clignote.
         if [ "$model" != none ]; then
           echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
@@ -46,6 +54,23 @@ if [ -f "$DREQ" ]; then
   esac
   chown heim:heim "$DRES" 2>/dev/null || true
   echo "heim-system : écran $model (rotation $rotate)"
+fi
+
+# Veille de l'écran : Heim demande d'éteindre ou de rallumer le rétroéclairage (« on » / « off »).
+DPOW="$DATA/display.power"
+if [ -f "$DPOW" ]; then
+  want=$(head -n 1 "$DPOW" | tr -d ' \r')
+  rm -f "$DPOW"
+  for bl in /sys/class/backlight/*; do
+    [ -d "$bl" ] || continue
+    if [ "$want" = off ]; then
+      echo 4 > "$bl/bl_power" 2>/dev/null || true
+      echo 0 > "$bl/brightness" 2>/dev/null || true
+    else
+      cat "$bl/max_brightness" > "$bl/brightness" 2>/dev/null || true
+      echo 0 > "$bl/bl_power" 2>/dev/null || true
+    fi
+  done
 fi
 
 [ -f "$REQ" ] || exit 0

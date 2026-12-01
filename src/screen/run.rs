@@ -129,7 +129,16 @@ impl Screen {
         self.native_targets().map(|(x, y)| rot.to_logical(x, y))
     }
 
+    /// Écran éteint en veille : affichage coupé par le pilote et rétroéclairage par
+    /// `heim-system`. Rallumé au premier appui.
+    fn light(&self, on: bool) {
+        self.fb.power(on);
+        super::request_backlight(&self.core.data_dir, on);
+    }
+
     async fn run(mut self, mut touches: mpsc::Receiver<Touch>) {
+        // Au démarrage (ou après un plantage pendant la veille) : écran allumé.
+        self.light(true);
         let mut bus = self.core.bus.subscribe();
         let mut minute = tokio::time::interval(Duration::from_secs(20));
         let mut dirty = true;
@@ -171,6 +180,7 @@ impl Screen {
                     {
                         self.mode = Mode::Asleep;
                         dirty = true;
+                        self.light(false);
                     } else {
                         // L'heure ; et, même en veille, on repeint : la console de Linux peut
                         // écrire par-dessus (son invite de connexion se réaffiche à chaque
@@ -198,7 +208,11 @@ impl Screen {
                 match &mut self.mode {
                     Mode::Asleep => {
                         self.mode = Mode::Tiles;
-                        true
+                        // L'image d'abord, puis la lumière : pas d'éclair blanc au réveil.
+                        self.draw().await;
+                        let _ = self.fb.show(&self.c.px, self.c.w, self.rot);
+                        self.light(true);
+                        false
                     }
                     Mode::Calibrate(step, raw) => {
                         raw.push((rx, ry));
