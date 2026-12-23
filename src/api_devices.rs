@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,6 +123,9 @@ pub async fn put_tuya(
                 .or_else(|| old.and_then(|o| o.category.clone())),
             product_name: old.and_then(|o| o.product_name.clone()),
             mapping: old.map(|o| o.mapping.clone()).unwrap_or_default(),
+            product_id: old.and_then(|o| o.product_id.clone()),
+            profile: old.and_then(|o| o.profile.clone()),
+            profile_mapping: old.map(|o| o.profile_mapping.clone()).unwrap_or_default(),
             id,
         });
     }
@@ -160,6 +163,11 @@ fn merge_tuya(core: &crate::Core, imported: Vec<tuya::TuyaDevice>) -> Result<Val
                 }
                 o.category = d.category.or(o.category.take());
                 o.product_name = d.product_name.or(o.product_name.take());
+                if d.product_id.is_some() && d.product_id != o.product_id {
+                    o.product_id = d.product_id;
+                    o.profile = None;
+                    o.profile_mapping.clear();
+                }
                 if d.ip.is_some() {
                     o.ip = d.ip;
                 }
@@ -178,6 +186,13 @@ fn merge_tuya(core: &crate::Core, imported: Vec<tuya::TuyaDevice>) -> Result<Val
         .set(tuya::SETTINGS_KEY, &s)
         .map_err(|e| e.to_string())?;
     core.apply_tuya_settings();
+    // Les fiches tuya-local des appareils importés, sans faire attendre l'import.
+    let bg = core.clone();
+    tokio::spawn(async move {
+        if bg.resolve_tuya_profiles(None).await {
+            bg.apply_tuya_settings();
+        }
+    });
     let mut out = public_tuya(&s);
     out["added"] = json!(added);
     out["updated"] = json!(updated);
@@ -357,4 +372,45 @@ pub async fn remove_node(
     .await
     .map_err(bad_request)?;
     Ok(Json(json!({ "removed": input.node_id })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ProfileInput {
+    /// Utiliser la fiche tuya-local de cet appareil (vrai) ou s'en passer (faux).
+    #[serde(rename = "use")]
+    on: bool,
+}
+
+/// Utiliser (et rechercher tout de suite) la fiche tuya-local d'un appareil, ou s'en passer.
+pub async fn tuya_profile(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<ProfileInput>,
+) -> ApiResult<impl IntoResponse> {
+    let core = app.core();
+    let mut s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    let d = s
+        .devices
+        .iter_mut()
+        .find(|d| d.id == id)
+        .ok_or_else(|| bad_request(format!("appareil Tuya inconnu : {id}")))?;
+    if input.on {
+        d.profile = None;
+    } else {
+        d.profile = Some("off".into());
+        d.profile_mapping.clear();
+    }
+    core.settings
+        .set(tuya::SETTINGS_KEY, &s)
+        .map_err(bad_request)?;
+    if input.on {
+        core.resolve_tuya_profiles(Some(&id)).await;
+    }
+    core.apply_tuya_settings();
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    let d = s.devices.iter().find(|d| d.id == id);
+    Ok(Json(serde_json::json!({
+        "profile": d.and_then(|d| d.profile.clone()),
+        "product_id": d.and_then(|d| d.product_id.clone()),
+    })))
 }

@@ -421,6 +421,7 @@ impl Core {
         core.apply_matter_settings();
         core.apply_plugins();
         core.spawn_update_checker();
+        core.spawn_tuya_profiles();
         center::spawn(center::Watch {
             center: core.center.clone(),
             notify: core.notify.clone(),
@@ -604,6 +605,89 @@ impl Core {
             self.bus
                 .integration_status(tuya::INTEGRATION, bus::IntegrationState::Stopped, None);
         }
+    }
+
+    /// Fiches tuya-local : dès qu'on connaît l'identifiant produit d'un appareil Tuya (annonce
+    /// réseau ou import Smart Life), Heim cherche sa fiche, la télécharge et l'applique. Au
+    /// démarrage, puis toutes les 5 min (un appareil peut s'annoncer plus tard).
+    fn spawn_tuya_profiles(&self) {
+        let core = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            loop {
+                if core.resolve_tuya_profiles(None).await {
+                    core.apply_tuya_settings();
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            }
+        });
+    }
+
+    /// Cherche les fiches manquantes (ou celle d'un appareil, `only`, même déjà cherchée).
+    /// Vrai si les réglages ont changé.
+    pub async fn resolve_tuya_profiles(&self, only: Option<&str>) -> bool {
+        use integrations::{tuya, tuya_profile as tp};
+        let mut s: tuya::TuyaSettings = self.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+        let seen = self
+            .tuya_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut changed = false;
+        for d in s.devices.iter_mut() {
+            if only.is_some_and(|o| o != d.id) {
+                continue;
+            }
+            let pid = d
+                .product_id
+                .clone()
+                .or_else(|| seen.get(&d.id).and_then(|a| a.product_key.clone()))
+                .filter(|p| !p.is_empty());
+            let Some(pid) = pid else { continue };
+            if d.product_id.as_deref() != Some(pid.as_str()) {
+                d.product_id = Some(pid.clone());
+                d.profile = None;
+                changed = true;
+            }
+            // « off » : l'utilisateur ne veut pas de fiche pour cet appareil.
+            if d.profile.as_deref() == Some("off") || (d.profile.is_some() && only.is_none()) {
+                continue;
+            }
+            let Some(file) = tp::file_for(&pid) else {
+                if d.profile.as_deref() != Some("-") {
+                    d.profile = Some("-".into());
+                    d.profile_mapping.clear();
+                    changed = true;
+                }
+                continue;
+            };
+            match tp::fetch(file).await.and_then(|t| tp::parse(&t)) {
+                Ok(p) => {
+                    let m = tp::to_mapping(&p);
+                    tracing::info!(
+                        "tuya : {} : fiche tuya-local {file} ({} point(s) de données)",
+                        d.name,
+                        m.len()
+                    );
+                    if d.product_name.is_none() {
+                        d.product_name = tp::model_of(&p, &pid);
+                    }
+                    d.profile = Some(if m.is_empty() {
+                        "-".into()
+                    } else {
+                        file.to_string()
+                    });
+                    d.profile_mapping = m;
+                    changed = true;
+                }
+                // Pas de réseau : on réessaiera au prochain tour.
+                Err(e) => tracing::warn!("tuya : {} : fiche {file} : {e}", d.name),
+            }
+        }
+        if changed {
+            let _ = self.settings.set(tuya::SETTINGS_KEY, &s);
+        }
+        changed
     }
 
     /// Vérifie les mises à jour toutes les 12 h, et prévient les admins une fois par version.

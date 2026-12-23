@@ -276,6 +276,7 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route("/tuya", get(dev::get_tuya).put(dev::put_tuya))
         .route("/tuya/import", post(dev::import_tuya))
         .route("/tuya/scan", post(dev::scan_tuya))
+        .route("/tuya/devices/{id}/profile", post(dev::tuya_profile))
         .route("/tuya/cloud/qr", post(dev::tuya_qr))
         .route("/tuya/cloud/poll", post(dev::tuya_qr_poll))
         .route("/matter", get(dev::get_matter).put(dev::put_matter))

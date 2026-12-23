@@ -42,7 +42,7 @@ pub struct DpInfo {
     pub values: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TuyaDevice {
     pub id: String,
     #[serde(default)]
@@ -60,6 +60,29 @@ pub struct TuyaDevice {
     pub product_name: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mapping: BTreeMap<String, DpInfo>,
+    /// Identifiant produit Tuya (`productKey` annoncé sur le réseau, ou donné par Smart Life).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// La fiche tuya-local appliquée (nom du fichier), ou « - » : aucune fiche pour ce produit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// La fiche traduite : prend la place de `mapping` quand elle existe.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_mapping: BTreeMap<String, DpInfo>,
+}
+
+impl TuyaDevice {
+    /// Les points de données de l'appareil : la fiche tuya-local d'abord, sinon ce que Smart
+    /// Life a donné, sinon ce qu'on déduit de la catégorie.
+    pub fn effective_mapping(&self) -> BTreeMap<String, DpInfo> {
+        if !self.profile_mapping.is_empty() {
+            self.profile_mapping.clone()
+        } else if !self.mapping.is_empty() {
+            self.mapping.clone()
+        } else {
+            default_mapping(self.category.as_deref().unwrap_or(""))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +151,9 @@ pub fn import_tinytuya(text: &str) -> Result<Vec<TuyaDevice>, String> {
             category: str_of("category"),
             product_name: str_of("product_name"),
             mapping,
+            product_id: str_of("product_id").or_else(|| str_of("productKey")),
+            profile: None,
+            profile_mapping: BTreeMap::new(),
         });
     }
     if out.is_empty() {
@@ -226,11 +252,7 @@ fn default_mapping(category: &str) -> BTreeMap<String, DpInfo> {
 
 /// Les entités Heim d'un appareil Tuya.
 pub fn map_device(d: &TuyaDevice) -> Vec<Mapped> {
-    let mapping = if d.mapping.is_empty() {
-        default_mapping(d.category.as_deref().unwrap_or(""))
-    } else {
-        d.mapping.clone()
-    };
+    let mapping = d.effective_mapping();
     let by_code: HashMap<&str, (&String, &DpInfo)> = mapping
         .iter()
         .map(|(dp, i)| (i.code.as_str(), (dp, i)))
@@ -356,6 +378,16 @@ pub fn map_device(d: &TuyaDevice) -> Vec<Mapped> {
         ("cur_voltage", "V", "voltage", "tension", true, 1),
         ("cur_current", "mA", "current", "courant", true, 0),
         ("add_ele", "kWh", "energy", "énergie", true, 3),
+        (
+            "va_temperature",
+            "°C",
+            "temperature",
+            "température",
+            false,
+            1,
+        ),
+        ("va_humidity", "%", "humidity", "humidité", false, 0),
+        ("battery_percentage", "%", "battery", "batterie", true, 0),
     ] {
         if let Some((dp, info)) = by_code.get(code) {
             let mut extra = Attributes::new();
@@ -704,11 +736,7 @@ fn dp_values(info: &DpInfo) -> Value {
 }
 
 pub fn device_controls(d: &TuyaDevice) -> Vec<Value> {
-    let mapping = if d.mapping.is_empty() {
-        default_mapping(d.category.as_deref().unwrap_or(""))
-    } else {
-        d.mapping.clone()
-    };
+    let mapping = d.effective_mapping();
     let mut out = Vec::new();
     // Une lampe : les réglages du panneau de lampe (luminosité, blanc, couleur, modes), sous
     // les mêmes noms que Zigbee, pour que la fiche et la tuile les montrent pareil.
@@ -791,11 +819,7 @@ pub fn device_controls(d: &TuyaDevice) -> Vec<Value> {
 
 /// Échelle de chaque point de données entier (« scale » 1 : 853 -> 85.3).
 pub fn scales(d: &TuyaDevice) -> HashMap<String, f64> {
-    let mapping = if d.mapping.is_empty() {
-        default_mapping(d.category.as_deref().unwrap_or(""))
-    } else {
-        d.mapping.clone()
-    };
+    let mapping = d.effective_mapping();
     mapping
         .iter()
         .filter_map(|(dp, info)| {
@@ -1214,6 +1238,13 @@ pub async fn run(
             if let Some(p) = &d.product_name {
                 info.insert("model".into(), json!(p));
             }
+            // Fiche tuya-local : son nom, « - » (aucune pour ce produit), « off » (refusée).
+            if let Some(f) = &d.profile {
+                info.insert("profile".into(), json!(f));
+            }
+            if let Some(p) = &d.product_id {
+                info.insert("product_id".into(), json!(p));
+            }
             if let Some(v) = &d.version {
                 info.insert("protocol".into(), json!(v));
             }
@@ -1404,6 +1435,7 @@ mod tests {
             category: Some("dj".into()),
             product_name: None,
             mapping: BTreeMap::new(),
+            ..Default::default()
         };
         let keys: Vec<String> = device_controls(&d)
             .iter()
@@ -1430,6 +1462,7 @@ mod tests {
             category: Some("cz".into()),
             product_name: None,
             mapping: BTreeMap::new(),
+            ..Default::default()
         };
         let m = map_device(&d);
         assert_eq!(m[0].meta.entity_id, "switch.prise");

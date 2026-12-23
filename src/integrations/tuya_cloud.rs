@@ -215,6 +215,7 @@ pub fn tinytuya_entry(d: &Value, mapping: Map<String, Value>) -> Value {
         "key": d.get("local_key").or_else(|| d.get("localKey")),
         "category": d.get("category"),
         "product_name": d.get("product_name").or_else(|| d.get("productName")),
+        "product_id": d.get("product_id").or_else(|| d.get("productId")),
         "sub": d.get("sub"),
         "mapping": mapping,
     })
