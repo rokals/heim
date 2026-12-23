@@ -178,6 +178,34 @@
     }
   }
 
+  // Fiche tuya-local : quel fichier décrit l'appareil (ou pourquoi aucun).
+  function profileText(info) {
+    const p = info?.profile;
+    if (!p) return info?.product_id ? tr("recherche en cours…") : null;
+    if (p === '-') return tr("aucune fiche tuya-local pour ce produit");
+    if (p === 'off') return tr("fiche tuya-local désactivée");
+    return `tuya-local · ${p.replace(/\.yaml$/, '')}`;
+  }
+
+  let profileBusy = $state(false);
+  async function useProfile(on) {
+    profileBusy = true;
+    try {
+      const r = await api(`/tuya/devices/${encodeURIComponent(deviceId.replace(/^tuya:/, ''))}/profile`, { method: 'POST', body: { use: on } });
+      toast(
+        r.profile && !['-', 'off'].includes(r.profile)
+          ? tr("Fiche appliquée : l'appareil redémarre dans Heim")
+          : on
+            ? tr("Pas de fiche tuya-local pour ce produit")
+            : tr("Fiche désactivée"),
+      );
+    } catch (e) {
+      toast(e.message, 'alert');
+    } finally {
+      profileBusy = false;
+    }
+  }
+
   const infoRows = $derived(
     [
       [tr("Fabricant"), ctl?.info?.vendor ?? device.primary.capabilities?.manufacturer],
@@ -185,6 +213,7 @@
       [tr("Alimentation"), ctl?.info?.power_source],
       [tr("Logiciel interne"), ctl?.info?.software_build_id ?? ctl?.info?.date_code],
       [tr("Protocole"), ctl?.info?.protocol ? tr("Tuya {protocol}", { protocol: ctl.info.protocol }) : null],
+      [tr("Fiche d'appareil"), profileText(ctl?.info)],
       [tr("Identifiant"), deviceId],
     ].filter(([, v]) => v),
   );
@@ -354,6 +383,16 @@
       <dl class="info">
         {#each infoRows as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
       </dl>
+    {/if}
+
+    {#if isAdmin() && deviceId?.startsWith('tuya:') && ctl?.info?.product_id}
+      <p class="profile-row">
+        {#if ctl.info.profile && !['-', 'off'].includes(ctl.info.profile)}
+          <button class="btn quiet" disabled={profileBusy} onclick={() => useProfile(false)}>{tr("Ne pas utiliser cette fiche")}</button>
+        {:else}
+          <button class="btn quiet" disabled={profileBusy} onclick={() => useProfile(true)}>{tr("Chercher une fiche tuya-local")}</button>
+        {/if}
+      </p>
     {/if}
 
     {#if rawDps.length || ctl?.values?.last_sent}
@@ -575,6 +614,10 @@
 
   .raw .small {
     font-size: 13px;
+  }
+
+  .profile-row {
+    margin: 4px 0 12px;
   }
 
   .info {

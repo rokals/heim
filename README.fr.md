@@ -225,3 +225,8 @@ Heim dans votre langue ? Voir [docs/TRANSLATING.md](docs/TRANSLATING.md) : un se
 
 Apache-2.0. Zigbee2MQTT (GPL-3.0) est installé sur l'image SD comme programme à part, tel quel,
 et Heim lui parle en MQTT : aucun de son code n'est repris dans Heim.
+
+Les appareils Tuya sont reconnus grâce à la bibliothèque d'appareils de
+[tuya-local](https://github.com/make-all/tuya-local) (MIT, © Nik Rolls, Jason Rumney et
+contributeurs) : Heim embarque l'index de ses identifiants produit et télécharge au besoin la
+fiche de l'appareil. Sa licence est dans [assets/tuya-local](assets/tuya-local/LICENSE-tuya-local.md).

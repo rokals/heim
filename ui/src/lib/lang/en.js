@@ -1990,4 +1990,13 @@ export default {
   "Extension mise à jour": "Extension updated",
   "Mises à jour à faire": "Updates to install",
   "En cours…": "In progress…",
+  "Fiche d'appareil": "Device profile",
+  "recherche en cours…": "looking it up…",
+  "aucune fiche tuya-local pour ce produit": "no tuya-local profile for this product",
+  "fiche tuya-local désactivée": "tuya-local profile turned off",
+  "Fiche appliquée : l'appareil redémarre dans Heim": "Profile applied: the device restarts in Heim",
+  "Pas de fiche tuya-local pour ce produit": "No tuya-local profile for this product",
+  "Fiche désactivée": "Profile turned off",
+  "Ne pas utiliser cette fiche": "Don't use this profile",
+  "Chercher une fiche tuya-local": "Look for a tuya-local profile",
 };
