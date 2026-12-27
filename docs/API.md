@@ -118,6 +118,7 @@ POST   /api/tuya/import                  contents of a tinytuya devices.json
 POST   /api/tuya/scan                    devices announcing themselves on the network
 POST   /api/tuya/cloud/qr                {"user_code": "..."}   Smart Life login: {"qrcode", "svg"} to scan in the app
 POST   /api/tuya/cloud/poll              {"user_code", "qrcode"}   {"pending": true}, then the devices, imported; the account stays linked
+GET    /api/tuya/devices/{id}/diagnostic data points and last exchanges, as text to paste in a report (no key, id or address)
 GET    /api/tuya/cloud                   {"state": "none|connected|reconnect", "live", "last_sync", "last_error", "removed", "user_code"}   never a token
 POST   /api/tuya/cloud/sync              read the account again now; {"restore": true} also adds back devices removed from Heim, {"restore_id": "bf..."} only that one
 DELETE /api/tuya/cloud                   revoke and forget the session; devices and their keys stay

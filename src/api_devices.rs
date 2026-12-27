@@ -450,3 +450,29 @@ pub async fn tuya_profile(
         "product_id": d.and_then(|d| d.product_id.clone()),
     })))
 }
+
+/// Le diagnostic d'un appareil Tuya, à copier : points de données, valeurs, derniers échanges.
+pub async fn tuya_diagnostic(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let core = app.core();
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    let d = s
+        .devices
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| bad_request(format!("appareil Tuya inconnu : {id}")))?;
+    let values = crate::devices::lock(&core.controls)
+        .get(&format!("tuya:{id}"))
+        .map(|c| c.values.clone())
+        .unwrap_or_default();
+    let version = core
+        .tuya_seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .map(|a| a.version.clone());
+    let text = tuya::diagnostic(d, version.as_deref(), &values);
+    Ok(Json(json!({ "text": text })))
+}

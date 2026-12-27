@@ -147,4 +147,13 @@ async fn tuya_33_34_35_against_tinytuya() {
         .get("19")
         .cloned();
     assert_eq!(seen, Some(json!(85.3)), "puissance mise à l'échelle");
+
+    // Le diagnostic à copier : les échanges y sont, la clé et l'identifiant n'y sont pas.
+    let all: heim::integrations::tuya::TuyaSettings = core.settings.get("tuya").unwrap();
+    let d = all.devices.iter().find(|d| id.ends_with(&d.id)).unwrap();
+    let values = heim::devices::lock(&core.controls)[id].values.clone();
+    let text = heim::integrations::tuya::diagnostic(d, None, &values);
+    assert!(text.contains("envoye {\"1\":true}"), "{text}");
+    assert!(text.contains("recu {"), "{text}");
+    assert!(!text.contains(&d.key) && !text.contains(&d.id), "{text}");
 }

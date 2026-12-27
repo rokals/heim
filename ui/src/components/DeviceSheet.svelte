@@ -6,6 +6,7 @@
   import Sheet from './Sheet.svelte';
   import LightPanel from './LightPanel.svelte';
   import ControlField from './ControlField.svelte';
+  import { copyText } from '../lib/clipboard.js';
   import Icon from './Icon.svelte';
   import { formatValue, label } from '../lib/format.js';
   import { ago, lastSeen, signal } from '../lib/house.js';
@@ -185,6 +186,24 @@
     if (p === '-') return tr("aucune fiche tuya-local pour ce produit");
     if (p === 'off') return tr("fiche tuya-local désactivée");
     return `tuya-local · ${p.replace(/\.yaml$/, '')}`;
+  }
+
+  // Diagnostic Tuya : préparé d'abord, copié ensuite (l'iPhone veut un appui direct pour copier).
+  let diag = $state(null);
+  async function loadDiag() {
+    try {
+      diag = (await api(`/tuya/devices/${encodeURIComponent(deviceId.replace(/^tuya:/, ''))}/diagnostic`)).text;
+    } catch (e) {
+      toast(e.message, 'alert');
+    }
+  }
+  async function copyDiag() {
+    try {
+      await copyText(diag);
+      toast(tr("Diagnostic copié"));
+    } catch {
+      toast(tr("Copie impossible : sélectionnez le texte à la main"), 'alert');
+    }
   }
 
   let profileBusy = $state(false);
@@ -395,6 +414,21 @@
       </p>
     {/if}
 
+    {#if isAdmin() && deviceId?.startsWith('tuya:')}
+      <h3>{tr("Un souci avec cet appareil ?")}</h3>
+      {#if diag == null}
+        <p class="muted small">{tr("Servez-vous d'abord de l'appareil, depuis Heim puis depuis Smart Life : Heim note ce qui passe.")}</p>
+        <button class="btn quiet" onclick={loadDiag}>{tr("Préparer le diagnostic")}</button>
+      {:else}
+        <textarea class="input diag" readonly rows="8" value={diag}></textarea>
+        <p class="muted small">{tr("Ni la clé locale, ni l'identifiant, ni l'adresse de l'appareil n'y figurent.")}</p>
+        <div class="row">
+          <button class="btn" onclick={copyDiag}>{tr("Copier")}</button>
+          <button class="btn quiet" onclick={loadDiag}>{tr("Actualiser")}</button>
+        </div>
+      {/if}
+    {/if}
+
     {#if rawDps.length || ctl?.values?.last_sent}
       <details class="raw">
         <summary>{tr("Points de données Tuya")}</summary>
@@ -594,6 +628,11 @@
 
   .readings strong {
     text-align: right;
+  }
+
+  .diag {
+    width: 100%;
+    font: 12px/1.4 monospace;
   }
 
   .raw {

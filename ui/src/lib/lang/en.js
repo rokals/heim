@@ -2020,4 +2020,11 @@ export default {
   "Retirés de Heim": "Removed from Heim",
   "Toujours dans Smart Life. Heim ne les remet pas tout seul, puisque vous les avez retirés.": "Still in Smart Life. Heim doesn't add them back by itself, since you removed them.",
   "Remettre": "Add back",
+  "Diagnostic copié": "Diagnostic copied",
+  "Copie impossible : sélectionnez le texte à la main": "Can't copy: select the text by hand",
+  "Un souci avec cet appareil ?": "Trouble with this device?",
+  "Servez-vous d'abord de l'appareil, depuis Heim puis depuis Smart Life : Heim note ce qui passe.": "First use the device, from Heim then from Smart Life: Heim records what goes through.",
+  "Préparer le diagnostic": "Prepare the diagnostic",
+  "Ni la clé locale, ni l'identifiant, ni l'adresse de l'appareil n'y figurent.": "It contains neither the local key, nor the device's id or address.",
+  "Actualiser": "Refresh",
 };

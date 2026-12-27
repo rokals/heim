@@ -1044,6 +1044,71 @@ impl Conn {
     }
 }
 
+/// Les derniers échanges avec chaque appareil (en mémoire seulement), pour le diagnostic : ce
+/// que Heim envoie, ce que l'appareil répond, et ce qui change quand on se sert de Smart Life.
+static TRACE: std::sync::Mutex<BTreeMap<String, std::collections::VecDeque<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+const TRACE_LINES: usize = 80;
+
+fn trace(id: &str, what: &str, text: &str) {
+    let mut all = TRACE.lock().unwrap_or_else(|e| e.into_inner());
+    let lines = all.entry(id.to_string()).or_default();
+    while lines.len() >= TRACE_LINES {
+        lines.pop_front();
+    }
+    let text: String = text.chars().take(1500).collect();
+    let at = chrono::Local::now().format("%H:%M:%S%.3f");
+    lines.push_back(format!("{at} {what} {text}"));
+}
+
+/// Tout ce qu'il faut pour comprendre un appareil qui suit mal, prêt à être copié. Ni la clé
+/// locale, ni l'identifiant, ni l'adresse de l'appareil.
+pub fn diagnostic(d: &TuyaDevice, version: Option<&str>, last: &Map<String, Value>) -> String {
+    let table = |m: &BTreeMap<String, DpInfo>| {
+        let mut rows: Vec<_> = m.iter().collect();
+        rows.sort_by_key(|(dp, _)| dp.parse::<u32>().unwrap_or(999));
+        rows.iter()
+            .map(|(dp, i)| {
+                let kind = i.kind.as_deref().unwrap_or("?");
+                format!("{dp} {} {kind} {}\n", i.code, i.values)
+            })
+            .collect::<String>()
+    };
+    let mut raw: Vec<_> = last
+        .iter()
+        .filter(|(k, _)| k.parse::<u32>().is_ok())
+        .collect();
+    raw.sort_by_key(|(k, _)| k.parse::<u32>().unwrap_or(999));
+    let raw: String = raw.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+    let lines = TRACE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&d.id)
+        .map(|l| l.iter().map(|x| format!("{x}\n")).collect::<String>())
+        .unwrap_or_default();
+    let none = |s: String| if s.is_empty() { "-\n".into() } else { s };
+    let or = |s: &Option<String>| s.clone().unwrap_or_else(|| "?".into());
+    [
+        format!("Heim {} - Tuya\n", env!("CARGO_PKG_VERSION")),
+        format!("nom: {}\n", d.name),
+        format!("produit: {} ({})\n", or(&d.product_id), or(&d.product_name)),
+        format!("categorie: {}\n", or(&d.category)),
+        format!(
+            "protocole: {}\n",
+            d.version.as_deref().or(version).unwrap_or("?")
+        ),
+        format!("fiche: {}\n", or(&d.profile)),
+        format!("\n[points Smart Life]\n{}", none(table(&d.mapping))),
+        format!(
+            "\n[points de la fiche]\n{}",
+            none(table(&d.profile_mapping))
+        ),
+        format!("\n[valeurs]\n{}", none(raw)),
+        format!("\n[echanges]\n{}", none(lines)),
+    ]
+    .concat()
+}
+
 struct DeviceTask {
     refused: Refused,
     dev: TuyaDevice,
@@ -1259,6 +1324,9 @@ impl DeviceTask {
             tokio::select! {
                 _ = fade_tick.tick(), if !fade.is_empty() => {
                     if let Some(step) = fade.pop_front() {
+                        if fade.is_empty() {
+                            trace(&self.dev.id, "envoye", &json!(step).to_string());
+                        }
                         let c = conn.session.control(&step);
                         conn.send(&c).await?;
                     }
@@ -1267,6 +1335,11 @@ impl DeviceTask {
                     let frame = frame?;
                     last_rx = tokio::time::Instant::now();
                     if let Some(dps) = frame.dps() {
+                        let mut new = dps.clone();
+                        new.retain(|k, v| self.last.get(k) != Some(v));
+                        if !new.is_empty() {
+                            trace(&self.dev.id, "recu", &json!(new).to_string());
+                        }
                         self.report(&dps).await;
                     } else if frame.payload.windows(12).any(|w| w == b"data unvalid") && !conn.session.device22 {
                         tracing::info!("tuya : {} : mode « device22 »", self.dev.name);
@@ -1277,6 +1350,9 @@ impl DeviceTask {
                         }).collect();
                         let q = conn.session.query(&known);
                         conn.send(&q).await?;
+                    } else if !frame.payload.is_empty() {
+                        // Un refus en clair (« data unvalid »…) explique souvent tout.
+                        trace(&self.dev.id, "reponse", &String::from_utf8_lossy(&frame.payload));
                     }
                 }
                 _ = heartbeat.tick() => {
@@ -1291,6 +1367,7 @@ impl DeviceTask {
                         fade.clear();
                         let role = self.mapped.iter().find(|m| m.meta.entity_id == entity_id).map(|m| m.role.clone());
                         if let Some(dps) = role.as_ref().and_then(|r| dps_for(r, &target, &self.last, self.colour_fmt)) {
+                            trace(&self.dev.id, "envoye", &json!(dps).to_string());
                             let c = conn.session.control(&dps);
                             conn.send(&c).await?;
                         }
@@ -1317,6 +1394,7 @@ impl DeviceTask {
                         if let Some(d) = crate::devices::lock(&self.controls).get_mut(&format!("tuya:{}", self.dev.id)) {
                             d.values.insert("last_sent".into(), serde_json::json!(dps));
                         }
+                        trace(&self.dev.id, "envoye", &json!(dps).to_string());
                         let c = conn.session.control(&dps);
                         conn.send(&c).await?;
                     }

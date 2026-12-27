@@ -18,7 +18,9 @@ export async function copyText(text) {
   area.style.left = '0';
   area.style.opacity = '0';
   area.style.fontSize = '16px'; // iPhone : pas de zoom sur la zone
-  document.body.appendChild(area);
+  // Une fiche ouverte (dialog modal) rend le reste de la page inerte : la zone va dedans.
+  const open = [...document.querySelectorAll('dialog[open]')].pop();
+  (open ?? document.body).appendChild(area);
   area.focus();
   area.select();
   area.setSelectionRange(0, text.length);
