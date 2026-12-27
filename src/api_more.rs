@@ -574,6 +574,9 @@ pub async fn integrations_catalog(
             "detail": st.and_then(|s| s.get("detail")).and_then(Value::as_str).map(tr),
             "devices": count(id),
             "summary": tr(&summary),
+            // Jaune : joint, mais quelque chose manque (Zigbee2MQTT muet derrière son broker).
+            "partial": id == zigbee2mqtt::INTEGRATION
+                && st.is_some_and(|s| s["status"] == "connected" && s["detail"].is_string()),
         })
     };
     let local: crate::zigbee_local::LocalSettings = core
@@ -615,7 +618,7 @@ pub async fn integrations_catalog(
         .map(|e| json!(crate::i18n::tr(lang, e)))
         .unwrap_or(Value::Null);
     let plugins = core.plugin_settings();
-    let all = vec![
+    let mut all = vec![
         entry(
             zigbee2mqtt::INTEGRATION,
             "Zigbee",
@@ -654,6 +657,24 @@ pub async fn integrations_catalog(
             m.url.clone(),
         ),
     ];
+    // Tuya : le compte Smart Life est-il toujours relié ? Visible sans ouvrir la page.
+    use crate::integrations::tuya_account::Phase;
+    let phase = core.tuya_account.phase();
+    if let Some(e) = all.iter_mut().find(|e| e["id"] == tuya::INTEGRATION) {
+        // Sans appareil encore, un compte relié suffit : les premiers arriveront tout seuls.
+        if phase != Phase::None {
+            e["configured"] = json!(true);
+        }
+        if e["detail"].is_null() {
+            let text = match phase {
+                Phase::None => "compte Smart Life non relié",
+                Phase::Connected => "compte Smart Life relié",
+                Phase::Reconnect => "compte Smart Life à reconnecter",
+            };
+            e["detail"] = json!(crate::i18n::tr(lang, text));
+        }
+        e["partial"] = json!(phase == Phase::Reconnect);
+    }
     // Le broker d'abord (toujours là), puis les connexions installées, puis les plugins.
     let mut out = vec![mqtt];
     out.extend(

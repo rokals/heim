@@ -1433,11 +1433,7 @@ pub async fn run(
     );
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut sweeping: Option<tokio::task::JoinHandle<()>> = None;
-    bus.integration_status(
-        INTEGRATION,
-        IntegrationState::Connected,
-        Some(format!("{} appareil(s)", tasks.len())),
-    );
+    bus.integration_status(INTEGRATION, IntegrationState::Connected, None);
     struct Abort(Vec<tokio::task::JoinHandle<()>>);
     impl Drop for Abort {
         fn drop(&mut self) {

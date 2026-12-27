@@ -2003,8 +2003,6 @@ export default {
   "Les nouveaux appareils sont cherchés toutes les 6 h.": "New devices are looked for every 6 h.",
   "Dernière synchro : {ago}": "Last sync: {ago}",
   "Première synchro en cours…": "First sync in progress…",
-  "Synchronisation…": "Syncing…",
-  "Synchroniser maintenant": "Sync now",
   "Déconnecter le compte": "Disconnect the account",
   "Retirés de Heim, donc pas remis : {names}.": "Removed from Heim, so not added back: {names}.",
   "Les remettre": "Add them back",
@@ -2014,4 +2012,8 @@ export default {
   "Compte oublié par Heim. Vous pouvez aussi retirer l'autorisation dans Smart Life.": "Account forgotten by Heim. You can also remove the authorisation in Smart Life.",
   "Smart Life ne reconnaît plus Heim : scannez à nouveau un QR code. Vos appareils continuent de marcher.": "Smart Life no longer recognises Heim: scan a QR code again. Your devices keep working.",
   "Le plus simple : reliez une fois votre compte Smart Life (ou Tuya Smart). Heim y lit vos appareils et leurs clés locales, puis les pilote en local. Ceux que vous ajouterez plus tard dans l'appli arriveront tout seuls.": "The easiest way: link your Smart Life (or Tuya Smart) account once. Heim reads your devices and their local keys there, then controls them locally. The ones you add later in the app will show up by themselves.",
+  "Recherche dans Smart Life…": "Looking in Smart Life…",
+  "Chercher mes nouveaux appareils": "Look for my new devices",
+  "Aucun compte relié": "No account linked",
+  "Vus dans Smart Life mais impossibles à piloter en local : {names}.": "Seen in Smart Life but can't be controlled locally: {names}.",
 };

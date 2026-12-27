@@ -1192,6 +1192,15 @@ pub const EN: &[(&str, &str)] = &[
         "« {} » a été retiré de Smart Life. Il reste dans Heim tant que vous ne l'en retirez pas.",
         "“{}” was removed from Smart Life. It stays in Heim until you remove it there.",
     ),
+    (
+        "compte Smart Life non relié",
+        "Smart Life account not linked",
+    ),
+    ("compte Smart Life relié", "Smart Life account linked"),
+    (
+        "compte Smart Life à reconnecter",
+        "Smart Life account needs reconnecting",
+    ),
 ];
 
 #[cfg(test)]

@@ -220,7 +220,8 @@ fn synced(core: &crate::Core, r: &tuya_account::Report) -> Value {
     let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
     let mut out = public_tuya(&s);
     out["cloud_devices"] = json!(r.total);
-    out["skipped"] = json!(r.skipped);
+    out["skipped"] = json!(r.skipped.len());
+    out["skipped_names"] = json!(r.skipped);
     out["added"] = json!(r.added.len());
     out["updated"] = json!(r.updated);
     out["removed"] = json!(r.hidden);

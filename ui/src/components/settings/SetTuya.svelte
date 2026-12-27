@@ -44,6 +44,7 @@
     try {
       const r = await api('/tuya/cloud/sync', { method: 'POST', body: { restore } });
       cfg = r;
+      qrResult = r;
       toast(r.added ? tr("{added} appareil(s) ajouté(s)", { added: r.added }) : tr("Rien de nouveau dans Smart Life"));
     } catch (e) {
       toast(e.message, 'alert');
@@ -202,6 +203,63 @@
     </label>
   {/if}
 
+  <h2>{tr("Compte Smart Life")}</h2>
+  {#if cloud?.state === 'connected' && !qr}
+    <div class="account">
+      <span class="dot" class:ok={!cloud.last_error}></span>
+      <div class="txt">
+        <strong>{tr("Compte relié")}</strong>
+        <span>{cloud.live ? tr("Un appareil ajouté dans Smart Life arrive ici tout seul.") : tr("Les nouveaux appareils sont cherchés toutes les 6 h.")}</span>
+        <span>{cloud.last_sync ? tr("Dernière synchro : {ago}", { ago: ago(cloud.last_sync) }) : tr("Première synchro en cours…")}</span>
+        {#if cloud.last_error}<span class="err">{cloud.last_error}</span>{/if}
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn" disabled={syncing} onclick={() => sync()}>{syncing ? tr("Recherche dans Smart Life…") : tr("Chercher mes nouveaux appareils")}</button>
+      <button class="btn quiet" disabled={leaving} onclick={leave}>{tr("Déconnecter le compte")}</button>
+    </div>
+    {#if cloud.removed?.length}
+      <p class="muted small">
+        {tr("Retirés de Heim, donc pas remis : {names}.", { names: cloud.removed.map((r) => r.name || r.id).join(', ') })}
+        <button class="link" disabled={syncing} onclick={() => sync(true)}>{tr("Les remettre")}</button>
+      </p>
+    {/if}
+  {:else}
+    {#if cloud?.state === 'reconnect'}
+      <p class="err">{tr("Smart Life ne reconnaît plus Heim : scannez à nouveau un QR code. Vos appareils continuent de marcher.")}</p>
+    {:else}
+      <div class="account">
+        <span class="dot"></span>
+        <div class="txt"><strong>{tr("Aucun compte relié")}</strong></div>
+      </div>
+      <p class="muted">{tr("Le plus simple : reliez une fois votre compte Smart Life (ou Tuya Smart). Heim y lit vos appareils et leurs clés locales, puis les pilote en local. Ceux que vous ajouterez plus tard dans l'appli arriveront tout seuls.")}</p>
+    {/if}
+  {#if qr}
+    <div class="qr">
+      <div class="qrimg">{@html qr.svg}</div>
+      <ol class="steps">
+        <li>{tr("Ouvrez Smart Life sur votre téléphone, touchez le bouton de scan (en haut à droite de l'accueil).")}</li>
+        <li>{tr("Scannez ce QR code, puis confirmez la connexion dans l'appli.")}</li>
+        <li>{tr("Heim attend la confirmation et reprend les appareils tout seul.")}</li>
+      </ol>
+      <button class="btn quiet" onclick={() => (qr = null)}>{tr("Annuler")}</button>
+    </div>
+  {:else}
+    <form class="manual" onsubmit={startQr}>
+      <label for="tuya-code">{tr("Code utilisateur Smart Life")}</label>
+      <input id="tuya-code" class="input" bind:value={userCode} placeholder={tr("ex. a1B2c3")} autocomplete="off" />
+      <span class="muted small">{tr("Dans l'appli : Moi › Réglages (roue dentée) › Compte et sécurité › Code utilisateur.")}</span>
+      <button class="btn" type="submit" disabled={qrBusy || !userCode.trim()}>{qrBusy ? tr("Connexion…") : tr("Afficher le QR code")}</button>
+    </form>
+  {/if}
+  {/if}
+  {#if qrResult}
+    <p class="muted">{tr("{total} appareil(s) dans le compte : {added} ajouté(s), {updated} mis à jour, {skipped} ignoré(s) (sous-appareils de passerelle, caméras…).", { total: qrResult.cloud_devices ?? 0, added: qrResult.added ?? 0, updated: qrResult.updated ?? 0, skipped: qrResult.skipped ?? 0 })}</p>
+    {#if qrResult.skipped_names?.length}
+      <p class="muted small">{tr("Vus dans Smart Life mais impossibles à piloter en local : {names}.", { names: qrResult.skipped_names.join(', ') })}</p>
+    {/if}
+  {/if}
+
   <h2>{tr("Appareils")}</h2>
   {#if !cfg.devices.length}
     <p class="muted">{tr("Aucun appareil pour l'instant.")}</p>
@@ -277,56 +335,6 @@
         {/each}
       </ul>
     {/if}
-  {/if}
-
-  <h2>{tr("Compte Smart Life")}</h2>
-  {#if cloud?.state === 'connected' && !qr}
-    <div class="account">
-      <span class="dot" class:ok={!cloud.last_error}></span>
-      <div class="txt">
-        <strong>{tr("Compte relié")}</strong>
-        <span>{cloud.live ? tr("Un appareil ajouté dans Smart Life arrive ici tout seul.") : tr("Les nouveaux appareils sont cherchés toutes les 6 h.")}</span>
-        <span>{cloud.last_sync ? tr("Dernière synchro : {ago}", { ago: ago(cloud.last_sync) }) : tr("Première synchro en cours…")}</span>
-        {#if cloud.last_error}<span class="err">{cloud.last_error}</span>{/if}
-      </div>
-    </div>
-    <div class="row">
-      <button class="btn" disabled={syncing} onclick={() => sync()}>{syncing ? tr("Synchronisation…") : tr("Synchroniser maintenant")}</button>
-      <button class="btn quiet" disabled={leaving} onclick={leave}>{tr("Déconnecter le compte")}</button>
-    </div>
-    {#if cloud.removed?.length}
-      <p class="muted small">
-        {tr("Retirés de Heim, donc pas remis : {names}.", { names: cloud.removed.map((r) => r.name || r.id).join(', ') })}
-        <button class="link" disabled={syncing} onclick={() => sync(true)}>{tr("Les remettre")}</button>
-      </p>
-    {/if}
-  {:else}
-    {#if cloud?.state === 'reconnect'}
-      <p class="err">{tr("Smart Life ne reconnaît plus Heim : scannez à nouveau un QR code. Vos appareils continuent de marcher.")}</p>
-    {:else}
-      <p class="muted">{tr("Le plus simple : reliez une fois votre compte Smart Life (ou Tuya Smart). Heim y lit vos appareils et leurs clés locales, puis les pilote en local. Ceux que vous ajouterez plus tard dans l'appli arriveront tout seuls.")}</p>
-    {/if}
-  {#if qr}
-    <div class="qr">
-      <div class="qrimg">{@html qr.svg}</div>
-      <ol class="steps">
-        <li>{tr("Ouvrez Smart Life sur votre téléphone, touchez le bouton de scan (en haut à droite de l'accueil).")}</li>
-        <li>{tr("Scannez ce QR code, puis confirmez la connexion dans l'appli.")}</li>
-        <li>{tr("Heim attend la confirmation et reprend les appareils tout seul.")}</li>
-      </ol>
-      <button class="btn quiet" onclick={() => (qr = null)}>{tr("Annuler")}</button>
-    </div>
-  {:else}
-    <form class="manual" onsubmit={startQr}>
-      <label for="tuya-code">{tr("Code utilisateur Smart Life")}</label>
-      <input id="tuya-code" class="input" bind:value={userCode} placeholder={tr("ex. a1B2c3")} autocomplete="off" />
-      <span class="muted small">{tr("Dans l'appli : Moi › Réglages (roue dentée) › Compte et sécurité › Code utilisateur.")}</span>
-      <button class="btn" type="submit" disabled={qrBusy || !userCode.trim()}>{qrBusy ? tr("Connexion…") : tr("Afficher le QR code")}</button>
-    </form>
-  {/if}
-  {/if}
-  {#if qrResult}
-    <p class="muted">{tr("{total} appareil(s) dans le compte : {added} ajouté(s), {updated} mis à jour, {skipped} ignoré(s) (sous-appareils de passerelle, caméras…).", { total: qrResult.cloud_devices ?? 0, added: qrResult.added ?? 0, updated: qrResult.updated ?? 0, skipped: qrResult.skipped ?? 0 })}</p>
   {/if}
 
   <h2>{tr("Obtenir les clés locales")}</h2>

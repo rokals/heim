@@ -69,7 +69,7 @@ struct Status {
 pub struct Report {
     pub total: usize,
     /// Sous-appareils de passerelle, appareils sans clé locale.
-    pub skipped: usize,
+    pub skipped: Vec<String>,
     /// (identifiant, nom) de chaque nouvel appareil.
     pub added: Vec<(String, String)>,
     pub updated: usize,
@@ -419,8 +419,20 @@ pub async fn sync(core: &Core, restore: Restore, enable: bool) -> Result<Report,
         .filter_map(|d| d.get("id")?.as_str().map(str::to_string))
         .collect();
     let total = list.len();
+    let names: Vec<(String, String)> = list
+        .iter()
+        .filter_map(|d| {
+            let id = d.get("id")?.as_str()?.to_string();
+            let name = d.get("name").and_then(Value::as_str).unwrap_or(&id);
+            Some((id.clone(), name.to_string()))
+        })
+        .collect();
     let devices = tuya::import_tinytuya(&Value::Array(list).to_string()).unwrap_or_default();
-    let skipped = total - devices.len();
+    let skipped = names
+        .into_iter()
+        .filter(|(id, _)| !devices.iter().any(|d| d.id == *id))
+        .map(|(_, name)| name)
+        .collect();
     let merged = core
         .merge_tuya(devices, true, &restore, enable)
         .map_err(CloudError::Net)?;
