@@ -713,7 +713,8 @@ async fn listen_app(tx: mpsc::Sender<Announce>) {
 /// Cet appareil répond-il à cette adresse, avec sa clé ? Renvoie la version qui marche.
 /// 3.4 et 3.5 : la négociation de session ne réussit qu'avec la bonne clé ; 3.3 : seule la
 /// bonne clé déchiffre la réponse à la demande d'état.
-async fn identify(ip: &str, d: &TuyaDevice) -> Option<Version> {
+async fn identify(ip: &str, d: &TuyaDevice) -> Result<Version, String> {
+    let mut why = Vec::new();
     for version in [Version::V35, Version::V34, Version::V33] {
         let attempt = async {
             let mut c = Conn::open(ip, d, version).await?;
@@ -725,19 +726,24 @@ async fn identify(ip: &str, d: &TuyaDevice) -> Option<Version> {
             }
             Ok::<_, String>(())
         };
-        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(4), attempt).await {
-            return Some(version);
-        }
+        let error = match tokio::time::timeout(Duration::from_secs(4), attempt).await {
+            Ok(Ok(())) => return Ok(version),
+            Ok(Err(e)) => e.replace(ip, "l'adresse"),
+            Err(_) => "pas de réponse".into(),
+        };
+        why.push(format!("{} : {error}", version.as_str()));
     }
-    None
+    Err(why.join(" | "))
 }
 
 /// Dernier recours quand un appareil ne s'annonce pas : on cherche sur le réseau local (/24)
 /// les machines qui écoutent sur le port Tuya (6668), et on essaie la clé de chaque appareil
-/// sans adresse. Rien n'est envoyé aux adresses déjà attribuées.
+/// sans adresse. Rien n'est envoyé aux adresses déjà attribuées. Un appareil Tuya qu'aucune clé
+/// n'ouvre : celles des introuvables ont peut-être changé (`refused`, le compte sera relu).
 pub async fn locate(
     pending: Vec<TuyaDevice>,
     taken: std::collections::HashSet<String>,
+    refused: &Refused,
 ) -> Vec<Announce> {
     let Some(me) = local_ipv4() else {
         return Vec::new();
@@ -769,16 +775,35 @@ pub async fn locate(
         hosts.len(),
         pending.len()
     );
+    match_keys(hosts, pending, refused).await
+}
+
+/// À qui sont ces adresses ? On essaie la clé de chaque appareil cherché.
+pub async fn match_keys(
+    hosts: Vec<String>,
+    pending: Vec<TuyaDevice>,
+    refused: &Refused,
+) -> Vec<Announce> {
     let mut found = Vec::new();
     let mut left = pending;
-    for ip in hosts {
+    let total = hosts.len();
+    let mut strangers = 0;
+    let mut notes: HashMap<String, Vec<String>> = HashMap::new();
+    for (n, ip) in hosts.into_iter().enumerate() {
         let mut hit = None;
         for (i, d) in left.iter().enumerate() {
-            if let Some(v) = identify(&ip, d).await {
-                hit = Some((i, v));
-                break;
+            match identify(&ip, d).await {
+                Ok(v) => {
+                    hit = Some((i, v));
+                    break;
+                }
+                Err(e) => notes
+                    .entry(d.id.clone())
+                    .or_default()
+                    .push(format!("appareil n° {} : {e}", n + 1)),
             }
         }
+        strangers += usize::from(hit.is_none());
         if let Some((i, v)) = hit {
             let d = left.remove(i);
             tracing::info!("tuya : {} trouvé en {ip} (v{})", d.name, v.as_str());
@@ -791,6 +816,24 @@ pub async fn locate(
         }
         if left.is_empty() {
             break;
+        }
+    }
+    for d in &left {
+        let mut lines = vec![if total == 0 {
+            "introuvable : aucun appareil Tuya inconnu sur le réseau (éteint, autre réseau ?)"
+                .into()
+        } else {
+            format!(
+                "introuvable : {total} appareil(s) Tuya inconnu(s) sur le réseau, sa clé n'en ouvre aucun"
+            )
+        }];
+        lines.extend(notes.remove(&d.id).unwrap_or_default());
+        link_note(&d.id, lines);
+        if strangers > 0 {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(d.id.clone());
         }
     }
     found
@@ -1061,6 +1104,20 @@ fn trace(id: &str, what: &str, text: &str) {
     lines.push_back(format!("{at} {what} {text}"));
 }
 
+/// Où en est la connexion avec chaque appareil (remplacé à chaque étape), pour le diagnostic.
+static LINK: std::sync::Mutex<BTreeMap<String, Vec<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn link_note(id: &str, mut lines: Vec<String>) {
+    let at = chrono::Local::now().format("%H:%M:%S");
+    if let Some(first) = lines.first_mut() {
+        *first = format!("{at} {first}");
+    }
+    LINK.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.to_string(), lines);
+}
+
 /// Tout ce qu'il faut pour comprendre un appareil qui suit mal, prêt à être copié. Ni la clé
 /// locale, ni l'identifiant, ni l'adresse de l'appareil.
 pub fn diagnostic(d: &TuyaDevice, version: Option<&str>, last: &Map<String, Value>) -> String {
@@ -1086,6 +1143,12 @@ pub fn diagnostic(d: &TuyaDevice, version: Option<&str>, last: &Map<String, Valu
         .get(&d.id)
         .map(|l| l.iter().map(|x| format!("{x}\n")).collect::<String>())
         .unwrap_or_default();
+    let link = LINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&d.id)
+        .map(|l| l.iter().map(|x| format!("{x}\n")).collect::<String>())
+        .unwrap_or_default();
     let none = |s: String| if s.is_empty() { "-\n".into() } else { s };
     let or = |s: &Option<String>| s.clone().unwrap_or_else(|| "?".into());
     [
@@ -1098,6 +1161,7 @@ pub fn diagnostic(d: &TuyaDevice, version: Option<&str>, last: &Map<String, Valu
             d.version.as_deref().or(version).unwrap_or("?")
         ),
         format!("fiche: {}\n", or(&d.profile)),
+        format!("\n[connexion]\n{}", none(link)),
         format!("\n[points Smart Life]\n{}", none(table(&d.mapping))),
         format!(
             "\n[points de la fiche]\n{}",
@@ -1243,17 +1307,35 @@ impl DeviceTask {
             .collect();
         let mut backoff = Duration::from_secs(2);
         let mut warned = false;
+        // Une minute sans trouver l'appareil : il est injoignable, on ne fait pas semblant.
+        let lost = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut told = false;
+        if self.ip.is_none() {
+            link_note(&self.dev.id, vec!["recherche de l'adresse".into()]);
+        }
         loop {
             let Some(ip) = self.ip.clone() else {
                 // Pas d'adresse : on attend l'annonce réseau de l'appareil.
-                match rx.recv().await {
+                let msg = tokio::select! {
+                    msg = rx.recv() => msg,
+                    _ = tokio::time::sleep_until(lost), if !told => {
+                        told = true;
+                        self.set_available(false).await;
+                        continue;
+                    }
+                };
+                match msg {
                     Some(DeviceMsg::Located(ip, v)) => {
                         self.ip = Some(ip);
                         if self.dev.version.is_none() {
                             self.version = Version::parse(&v).unwrap_or(Version::V33);
                         }
                     }
-                    Some(DeviceMsg::Command(..) | DeviceMsg::Set(_)) => {}
+                    Some(DeviceMsg::Command(..) | DeviceMsg::Set(_)) => {
+                        trace(&self.dev.id, "perdu", "commande reçue sans connexion");
+                        told = true;
+                        self.set_available(false).await;
+                    }
                     None => return,
                 }
                 continue;
@@ -1262,6 +1344,10 @@ impl DeviceTask {
                 Ok(mut conn) => {
                     backoff = Duration::from_secs(2);
                     warned = false;
+                    link_note(
+                        &self.dev.id,
+                        vec![format!("connecté ({})", self.version.as_str())],
+                    );
                     tracing::info!(
                         "tuya : {} connecté ({ip}, {})",
                         self.dev.name,
@@ -1276,12 +1362,27 @@ impl DeviceTask {
                     match result {
                         Ok(()) => return,
                         Err(e) => {
+                            link_note(
+                                &self.dev.id,
+                                vec![format!(
+                                    "connexion perdue : {}",
+                                    e.replace(&ip, "l'adresse")
+                                )],
+                            );
                             self.note_key(&e);
                             tracing::info!("tuya : {} déconnecté ({e})", self.dev.name);
                         }
                     }
                 }
                 Err(e) => {
+                    link_note(
+                        &self.dev.id,
+                        vec![format!(
+                            "échec ({}) : {}",
+                            self.version.as_str(),
+                            e.replace(&ip, "l'adresse")
+                        )],
+                    );
                     self.note_key(&e);
                     if !warned {
                         tracing::warn!("tuya : {} : {e}", self.dev.name);
@@ -1508,11 +1609,13 @@ pub async fn run(
         .iter()
         .filter_map(|d| Some((d.id.clone(), d.ip.clone()?)))
         .collect();
-    // Recherche active des appareils muets : 20 s après le démarrage, puis toutes les 10 min.
+    // Recherche active des appareils muets : 20 s après le démarrage, toutes les 2 min les dix
+    // premières minutes (appareil tout juste branché), puis toutes les 10 min.
     let mut sweep = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(20),
-        Duration::from_secs(600),
+        Duration::from_secs(120),
     );
+    let mut sweeps = 0u32;
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut sweeping: Option<tokio::task::JoinHandle<()>> = None;
     bus.integration_status(INTEGRATION, IntegrationState::Connected, None);
@@ -1542,6 +1645,10 @@ pub async fn run(
                 Err(RecvError::Closed) => return Ok(()),
             },
             _ = sweep.tick() => {
+                sweeps += 1;
+                if sweeps > 5 && !sweeps.is_multiple_of(5) {
+                    continue;
+                }
                 let pending: Vec<TuyaDevice> = settings
                     .devices
                     .iter()
@@ -1551,8 +1658,9 @@ pub async fn run(
                 if !pending.is_empty() && sweeping.as_ref().is_none_or(|h| h.is_finished()) {
                     let taken = located.values().cloned().collect();
                     let tx = atx.clone();
+                    let refused = refused.clone();
                     sweeping = Some(tokio::spawn(async move {
-                        for a in locate(pending, taken).await {
+                        for a in locate(pending, taken, &refused).await {
                             let _ = tx.send(a).await;
                         }
                     }));

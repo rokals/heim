@@ -92,7 +92,8 @@ async fn tuya_33_34_35_against_tinytuya() {
         "devices": [
             {"id": "bf00000000000000000033", "name": "Prise 33", "key": key, "ip": "127.0.0.2", "version": "3.3", "category": "cz", "mapping": mapping},
             {"id": "bf00000000000000000034", "name": "Prise 34", "key": key, "ip": "127.0.0.3", "version": "3.4", "category": "cz", "mapping": mapping},
-            {"id": "bf00000000000000000035", "name": "Prise 35", "key": key, "category": "cz", "mapping": mapping}
+            {"id": "bf00000000000000000035", "name": "Prise 35", "key": key, "category": "cz", "mapping": mapping},
+            {"id": "bf00000000000000000099", "name": "Introuvable", "key": key, "category": "cz", "mapping": mapping}
         ]
     }))
     .unwrap();
@@ -156,4 +157,38 @@ async fn tuya_33_34_35_against_tinytuya() {
     assert!(text.contains("envoye {\"1\":true}"), "{text}");
     assert!(text.contains("recu {"), "{text}");
     assert!(!text.contains(&d.key) && !text.contains(&d.id), "{text}");
+
+    // Un appareil introuvable : la commande n'est pas avalée en silence.
+    let id = "bf00000000000000000099";
+    let mut values = serde_json::Map::new();
+    values.insert("1".into(), json!(true));
+    core.bus.publish(heim::bus::Event::DeviceSet {
+        integration: "tuya".into(),
+        device_id: format!("tuya:{id}"),
+        values,
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let d = all.devices.iter().find(|d| d.id == id).unwrap();
+    let text = heim::integrations::tuya::diagnostic(d, None, &Default::default());
+    assert!(text.contains("recherche de l'adresse"), "{text}");
+    assert!(text.contains("commande reçue sans connexion"), "{text}");
+
+    // Réappairé, il a changé de clé : introuvable avec l'ancienne, et le compte sera relu.
+    let _d = fake("127.0.0.5", "3.4", "bf0autre", "fedcba9876543210", false).expect("faux");
+    let refused = heim::integrations::tuya::Refused::default();
+    let hosts = vec!["127.0.0.5".to_string()];
+    let found =
+        heim::integrations::tuya::match_keys(hosts.clone(), vec![d.clone()], &refused).await;
+    assert!(found.is_empty());
+    assert!(refused.lock().unwrap().contains(id));
+    let text = heim::integrations::tuya::diagnostic(d, None, &Default::default());
+    assert!(text.contains("introuvable : 1 appareil"), "{text}");
+    assert!(!text.contains("127.0.0.5"), "{text}");
+    println!("{text}");
+    let good = heim::integrations::tuya::TuyaDevice {
+        key: "fedcba9876543210".into(),
+        ..d.clone()
+    };
+    let found = heim::integrations::tuya::match_keys(hosts, vec![good], &refused).await;
+    assert_eq!(found[0].version, "3.4");
 }
