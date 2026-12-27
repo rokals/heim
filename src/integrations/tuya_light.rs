@@ -355,6 +355,90 @@ impl Lamp {
     }
 }
 
+/// Bandeaux et guirlandes à LED adressables (« RGBIC ») : la couleur se peint par ce point de
+/// données (`paint_colour_data`, binaire en base64). Ils acceptent aussi les points habituels,
+/// et répondent comme si de rien n'était… mais les LED ne bougent pas.
+///
+/// Format (le `SmearTransformer` du SDK de Tuya) : version 0, mode (0 blanc, 1 couleur), effet 0,
+/// nombre de segments, outil (0 : tout peindre), puis sur 2 octets chacun : teinte, saturation,
+/// valeur ; ou, en blanc : luminosité, température. Teinte 0-360, le reste 0-1000.
+pub const PAINT_DP: &str = "61";
+const PAINT_SEGMENTS: u8 = 20;
+
+/// Ces lampes annoncent leur nombre de LED (47 : mesuré, 53 : réglé).
+pub fn is_addressable(last: &Map<String, Value>) -> bool {
+    ["47", "53"]
+        .iter()
+        .all(|dp| last.get(*dp).is_some_and(Value::is_number))
+}
+
+impl Lamp {
+    /// Le coup de pinceau qui va avec une commande : même couleur ou même blanc, sur toutes les
+    /// LED. Rien pour un simple allumage, une extinction ou un effet.
+    pub fn paint(&self, dps: &Map<String, Value>, last: &Map<String, Value>) -> Option<Value> {
+        use base64::Engine;
+        if !is_addressable(last) || dps.get(&self.switch) == Some(&json!(false)) {
+            return None;
+        }
+        let sent = |dp: Option<&String>| dp.is_some_and(|dp| dps.contains_key(dp));
+        let (colour, bright, temp) = (
+            self.colour.as_ref().map(|c| &c.0),
+            self.bright.as_ref().map(|b| &b.0),
+            self.temp.as_ref().map(|t| &t.0),
+        );
+        let now = |dp: Option<&String>| dp.and_then(|dp| dps.get(dp).or_else(|| last.get(dp)));
+        let head = |mode: u8| vec![0, mode, 0, PAINT_SEGMENTS, 0];
+        let mut out;
+        if sent(colour) {
+            let (c, _) = decode(now(colour)?)?;
+            out = head(1);
+            out.extend((c.h.round() as u16).to_be_bytes());
+            out.extend(((c.s * 1000.0).round() as u16).to_be_bytes());
+            out.extend(((c.v * 1000.0).round() as u16).to_be_bytes());
+        } else if sent(bright) || sent(temp) {
+            let n = |dp| now(dp).and_then(Value::as_f64).unwrap_or(1000.0) as u16;
+            out = head(0);
+            out.extend(n(bright).to_be_bytes());
+            out.extend(n(temp).to_be_bytes());
+        } else {
+            return None;
+        }
+        Some(json!(base64::prelude::BASE64_STANDARD.encode(out)))
+    }
+
+    /// Peinte depuis Smart Life : les points habituels ne le disent pas, on les en déduit.
+    pub fn unpaint(&self, value: &Value) -> Map<String, Value> {
+        use base64::Engine;
+        let mut out = Map::new();
+        let Ok(b) = base64::prelude::BASE64_STANDARD.decode(value.as_str().unwrap_or("")) else {
+            return out;
+        };
+        let n = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as f64;
+        match b.get(..5) {
+            Some([0, 0, _, _, 0]) if b.len() >= 9 => {
+                if let Some((dp, ..)) = &self.bright {
+                    out.insert(dp.clone(), json!(n(5)));
+                }
+                if let Some((dp, ..)) = &self.temp {
+                    out.insert(dp.clone(), json!(n(7)));
+                }
+            }
+            Some([0, 1 | 2, _, _, 0]) if b.len() >= 11 => {
+                if let Some((dp, f)) = &self.colour {
+                    let c = Colour {
+                        h: n(5),
+                        s: (n(7) / 1000.0).min(1.0),
+                        v: (n(9) / 1000.0).min(1.0),
+                    };
+                    out.insert(dp.clone(), encode(c, *f));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
 /// Un fondu fait par Heim (le protocole local Tuya n'en a pas) : les étapes intermédiaires
 /// entre l'état actuel et `target`, la dernière étant `target` lui-même. Les nombres
 /// (luminosité, blanc) et la couleur (teinte par le plus court chemin) glissent ; le reste
@@ -407,6 +491,41 @@ pub fn fade_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paints_addressable_strings() {
+        use base64::Engine;
+        let l = lamp();
+        let hex = |v: Value| {
+            let b = base64::prelude::BASE64_STANDARD
+                .decode(v.as_str().unwrap())
+                .unwrap();
+            b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+        };
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let last = map(json!({"20": true, "21": "white", "47": 202, "53": 71, "23": 1000}));
+        // La valeur du test de Tuya (`SmearTransformer.test.js`), à la luminosité près.
+        let p = l
+            .paint(&map(json!({"21": "white", "22": 0})), &last)
+            .unwrap();
+        assert_eq!(hex(p.clone()), "0000001400000003e8");
+        assert_eq!(l.unpaint(&p)["23"], json!(1000.0));
+        let p = l
+            .paint(&map(json!({"20": true, "24": "000b02c603e4"})), &last)
+            .unwrap();
+        assert_eq!(hex(p.clone()), "0001001400000b02c603e4");
+        assert_eq!(l.unpaint(&p)["24"], json!("000b02c603e4"));
+        // Allumer, éteindre : rien à peindre. Lampe ordinaire : jamais.
+        assert!(l.paint(&map(json!({"20": true})), &last).is_none());
+        assert!(
+            l.paint(&map(json!({"20": false, "22": 5})), &last)
+                .is_none()
+        );
+        assert!(l.paint(&map(json!({"22": 5})), &Map::new()).is_none());
+        // Quelques LED seulement (outil 1), ou n'importe quoi : on n'en déduit rien.
+        assert!(l.unpaint(&json!("AAEAFAEAeAPoA+iBBQ==")).is_empty());
+        assert!(l.unpaint(&json!("??")).is_empty());
+    }
 
     fn lamp() -> Lamp {
         Lamp {

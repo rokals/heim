@@ -1235,6 +1235,12 @@ impl DeviceTask {
         for (k, v) in dps {
             self.last.insert(k.clone(), v.clone());
         }
+        if light::is_addressable(&self.last)
+            && let Some(paint) = dps.get(light::PAINT_DP)
+        {
+            let read = self.lamp().map(|l| l.unpaint(paint)).unwrap_or_default();
+            self.last.extend(read);
+        }
         let seen = self
             .lamp()
             .and_then(|l| l.colour.as_ref())
@@ -1409,6 +1415,20 @@ impl DeviceTask {
     }
 
     /// Tant que la connexion tient : états reçus, commandes envoyées, battement de cœur.
+    /// Envoie une commande ; une guirlande à LED adressables reçoit en plus sa peinture, à part :
+    /// une lampe qui ne connaîtrait pas ce point garde au moins le reste.
+    async fn send_dps(&self, conn: &mut Conn, dps: &Map<String, Value>) -> Result<(), String> {
+        let c = conn.session.control(dps);
+        conn.send(&c).await?;
+        if let Some(paint) = self.lamp().and_then(|l| l.paint(dps, &self.last)) {
+            let dps = Map::from_iter([(light::PAINT_DP.to_string(), paint)]);
+            trace(&self.dev.id, "envoye", &json!(dps).to_string());
+            let c = conn.session.control(&dps);
+            conn.send(&c).await?;
+        }
+        Ok(())
+    }
+
     async fn serve(
         &mut self,
         conn: &mut Conn,
@@ -1428,8 +1448,7 @@ impl DeviceTask {
                         if fade.is_empty() {
                             trace(&self.dev.id, "envoye", &json!(step).to_string());
                         }
-                        let c = conn.session.control(&step);
-                        conn.send(&c).await?;
+                        self.send_dps(conn, &step).await?;
                     }
                 }
                 frame = conn.next_frame() => {
@@ -1469,8 +1488,7 @@ impl DeviceTask {
                         let role = self.mapped.iter().find(|m| m.meta.entity_id == entity_id).map(|m| m.role.clone());
                         if let Some(dps) = role.as_ref().and_then(|r| dps_for(r, &target, &self.last, self.colour_fmt)) {
                             trace(&self.dev.id, "envoye", &json!(dps).to_string());
-                            let c = conn.session.control(&dps);
-                            conn.send(&c).await?;
+                            self.send_dps(conn, &dps).await?;
                         }
                     }
                     Some(DeviceMsg::Set(values)) => {
@@ -1496,8 +1514,7 @@ impl DeviceTask {
                             d.values.insert("last_sent".into(), serde_json::json!(dps));
                         }
                         trace(&self.dev.id, "envoye", &json!(dps).to_string());
-                        let c = conn.session.control(&dps);
-                        conn.send(&c).await?;
+                        self.send_dps(conn, &dps).await?;
                     }
                     Some(DeviceMsg::Located(ip, _)) => {
                         if Some(&ip) != self.ip.as_ref() {
