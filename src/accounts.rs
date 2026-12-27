@@ -162,7 +162,7 @@ pub struct Accounts {
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf).expect("source d'aléa du système");
+    getrandom::fill(&mut buf).expect("source d'aléa du système");
     hex(&buf)
 }
 

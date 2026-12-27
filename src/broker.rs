@@ -114,7 +114,7 @@ impl BrokerSettings {
 pub fn generate_password() -> String {
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut raw = [0u8; 18];
-    let _ = getrandom::getrandom(&mut raw);
+    let _ = getrandom::fill(&mut raw);
     raw.iter()
         .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
         .collect()
@@ -477,7 +477,7 @@ impl Broker {
                 anyhow::bail!("identifiant vide sans session propre");
             }
             let mut raw = [0u8; 6];
-            let _ = getrandom::getrandom(&mut raw);
+            let _ = getrandom::fill(&mut raw);
             format!(
                 "auto-{}",
                 raw.iter().map(|b| format!("{b:02x}")).collect::<String>()

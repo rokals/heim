@@ -847,7 +847,7 @@ async fn systemctl(verb: &str) -> Result<(), String> {
 /// Un jeton pour l'interface web de Zigbee2MQTT.
 pub fn generate_token() -> String {
     let mut raw = [0u8; 16];
-    let _ = getrandom::getrandom(&mut raw);
+    let _ = getrandom::fill(&mut raw);
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 

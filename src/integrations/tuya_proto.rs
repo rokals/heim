@@ -171,7 +171,7 @@ fn gcm_decrypt(
 pub fn discovery_request(local_ip: &str) -> Vec<u8> {
     let payload = json!({ "from": "app", "ip": local_ip }).to_string();
     let mut iv = [0u8; 12];
-    let _ = getrandom::getrandom(&mut iv);
+    let _ = getrandom::fill(&mut iv);
     frame_6699(0, 0x25, payload.as_bytes(), &udp_key(), &iv)
 }
 
@@ -299,7 +299,7 @@ impl Session {
                 }
                 plain.extend_from_slice(json_payload);
                 let mut iv = [0u8; 12];
-                getrandom::getrandom(&mut iv).expect("aléa");
+                getrandom::fill(&mut iv).expect("aléa");
                 frame_6699(seq, command, &plain, &self.session_key, &iv)
             }
         }
@@ -314,7 +314,7 @@ impl Session {
     // -- Négociation de la clé de session (3.4, 3.5) --
 
     pub fn negotiation_start(&mut self) -> Vec<u8> {
-        getrandom::getrandom(&mut self.local_nonce).expect("aléa");
+        getrandom::fill(&mut self.local_nonce).expect("aléa");
         self.session_key = self.local_key;
         let nonce = self.local_nonce;
         self.encode(cmd::SESS_KEY_NEG_START, &nonce)

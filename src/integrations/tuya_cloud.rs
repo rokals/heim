@@ -43,7 +43,7 @@ fn md5_hex(msg: &[u8]) -> String {
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    getrandom::getrandom(&mut b).expect("aléa");
+    getrandom::fill(&mut b).expect("aléa");
     b
 }
 

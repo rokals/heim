@@ -36,25 +36,25 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # QR code de connexion Tuya (application Smart Life).
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
-rusqlite = { version = "0.41.0", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
 # Comptes : mots de passe hachés (PBKDF2), jetons de session aléatoires.
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-getrandom = "0.2"
+getrandom = "0.4"
 # Notifications push (Web Push) : signature VAPID et chiffrement du message (RFC 8291).
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 aes-gcm = "0.11"
 hkdf = "0.13"
-base64 = "0.22"
+base64 = "0.23"
 # Tuya local : AES-ECB (3.3/3.4), HMAC-SHA256 (3.4), CRC32, clé de découverte MD5.
 aes = "0.9"
 hmac = "0.13"
 md-5 = "0.11"
 crc32fast = "1"
 # Matter : client WebSocket du serveur Matter.
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "process", "io-util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

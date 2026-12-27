@@ -102,7 +102,7 @@ impl Vapid {
     pub fn generate() -> Self {
         let mut bytes = [0u8; 32];
         let key = loop {
-            getrandom::getrandom(&mut bytes).expect("source d'aléa du système");
+            getrandom::fill(&mut bytes).expect("source d'aléa du système");
             if let Ok(k) = p256::SecretKey::from_slice(&bytes) {
                 break k;
             }
@@ -163,10 +163,10 @@ fn hkdf(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
 /// au hasard ; les tests les fixent pour retrouver le vecteur de la RFC.
 pub fn encrypt(sub: &Subscription, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let mut salt = [0u8; 16];
-    getrandom::getrandom(&mut salt).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
     let mut eph = [0u8; 32];
     let secret = loop {
-        getrandom::getrandom(&mut eph).map_err(|e| e.to_string())?;
+        getrandom::fill(&mut eph).map_err(|e| e.to_string())?;
         if let Ok(k) = p256::SecretKey::from_slice(&eph) {
             break k;
         }
