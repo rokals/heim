@@ -173,6 +173,13 @@ impl Account {
         })
     }
 
+    /// Le code utilisateur de la session (sans attendre un renouvellement en cours).
+    pub fn user_code(&self) -> Option<String> {
+        let s = self.session.try_read().ok()?;
+        let code = s.as_ref()?.token.user_code.clone();
+        Some(code).filter(|c| !c.is_empty())
+    }
+
     fn save(&self, s: &Session) {
         let bytes = serde_json::to_vec(s).unwrap_or_default();
         if let Err(e) = write_private(&self.path, &bytes) {
@@ -436,6 +443,11 @@ pub async fn sync(core: &Core, restore: Restore, enable: bool) -> Result<Report,
     let merged = core
         .merge_tuya(devices, true, &restore, enable)
         .map_err(CloudError::Net)?;
+    // Retiré de Heim et plus dans le compte : rien à retenir. Réappairé, il sera un nouveau.
+    let _ = core.edit_tuya(|s| {
+        s.removed.retain(|r| ids.contains(&r.id));
+        Ok(())
+    });
     let report = Report {
         total,
         skipped,
@@ -1289,8 +1301,23 @@ mod tests {
             (s.devices.len(), s.devices[0].name.as_str()),
             (1, "Café du matin")
         );
-        let r = sync(&core, Restore::All, false).await.unwrap();
+        // Remis un par un, depuis la page Tuya.
+        let r = sync(&core, Restore::One("autre".into()), false)
+            .await
+            .unwrap();
+        assert_eq!((r.added.len(), r.hidden), (0, 1));
+        let r = sync(&core, Restore::One("b".into()), false).await.unwrap();
         assert_eq!((r.added.len(), r.hidden), (1, 0));
+        // Retiré de Heim, puis supprimé de Smart Life : oublié.
+        core.edit_tuya(|s| {
+            s.removed.push(tuya::Removed {
+                id: "fantome".into(),
+                name: "Fantôme".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        sync(&core, Restore::None, false).await.unwrap();
         assert!(tuya_settings(&core).removed.is_empty());
 
         assert!(core.tuya_account.disconnect().await);

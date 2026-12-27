@@ -113,6 +113,10 @@ pub struct TuyaSettings {
     /// Retirés de Heim par l'utilisateur : la synchro Smart Life ne les remet pas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<Removed>,
+    /// Le « code utilisateur » Smart Life, pour ne pas le ressaisir sur chaque écran. Il ne
+    /// donne accès à rien sans la validation du QR code dans l'appli.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

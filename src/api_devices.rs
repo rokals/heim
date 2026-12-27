@@ -181,13 +181,23 @@ pub struct TuyaQrInput {
 }
 
 /// Connexion Smart Life, étape 1 : le QR code à scanner.
-pub async fn tuya_qr(Json(input): Json<TuyaQrInput>) -> ApiResult<impl IntoResponse> {
+pub async fn tuya_qr(
+    State(app): State<AppState>,
+    Json(input): Json<TuyaQrInput>,
+) -> ApiResult<impl IntoResponse> {
     use crate::integrations::tuya_cloud as cloud;
     let code = cloud::check_user_code(&input.user_code).map_err(bad_request)?;
     let qr = cloud::Cloud::default()
         .qr_start(&code)
         .await
         .map_err(|e| bad_request(e.to_string()))?;
+    // Tuya l'a accepté : gardé pour tous les écrans.
+    app.core()
+        .edit_tuya(|s| {
+            s.user_code = Some(code.clone());
+            Ok(())
+        })
+        .map_err(bad_request)?;
     let svg = cloud::qr_svg(&cloud::qr_payload(&qr)).map_err(bad_request)?;
     Ok(Json(json!({ "qrcode": qr, "svg": svg })))
 }
@@ -234,6 +244,7 @@ pub async fn tuya_cloud_status(State(app): State<AppState>) -> impl IntoResponse
     let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
     let mut out = core.tuya_account.public();
     out["removed"] = json!(s.removed);
+    out["user_code"] = json!(s.user_code.or_else(|| core.tuya_account.user_code()));
     Json(out)
 }
 
@@ -242,16 +253,20 @@ pub struct SyncInput {
     /// Remet aussi les appareils retirés de Heim.
     #[serde(default)]
     restore: bool,
+    /// N'en remet qu'un.
+    #[serde(default)]
+    restore_id: Option<String>,
 }
 
 pub async fn tuya_cloud_sync(
     State(app): State<AppState>,
     input: Option<Json<SyncInput>>,
 ) -> ApiResult<impl IntoResponse> {
-    let restore = if input.is_some_and(|i| i.restore) {
-        Restore::All
-    } else {
-        Restore::None
+    let Json(input) = input.unwrap_or_default();
+    let restore = match input.restore_id {
+        Some(id) => Restore::One(id),
+        None if input.restore => Restore::All,
+        None => Restore::None,
     };
     let core = app.core();
     let r = tuya_account::sync(core, restore, false)

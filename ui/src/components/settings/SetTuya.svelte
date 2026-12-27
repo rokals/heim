@@ -19,12 +19,15 @@
   async function load() {
     cfg = await api('/tuya').catch(() => cfg);
     cloud = await api('/tuya/cloud').catch(() => cloud);
+    // Le code est gardé par Heim : le même sur tous les écrans (sans écraser une saisie).
+    if (cloud?.user_code && !codeTouched) userCode = cloud.user_code;
   }
 
   // Le compte Smart Life relié : Heim y lit les nouveaux appareils tout seul.
   let cloud = $state(null);
   let syncing = $state(false);
   let leaving = $state(false);
+  let codeTouched = false;
 
   onMount(() => {
     const t = setInterval(load, 20000);
@@ -39,13 +42,16 @@
     load();
   });
 
-  async function sync(restore = false) {
+  async function sync(back = null) {
     syncing = true;
     try {
-      const r = await api('/tuya/cloud/sync', { method: 'POST', body: { restore } });
+      const r = await api('/tuya/cloud/sync', { method: 'POST', body: back ? { restore_id: back.id } : {} });
       cfg = r;
-      qrResult = r;
-      toast(r.added ? tr("{added} appareil(s) ajouté(s)", { added: r.added }) : tr("Rien de nouveau dans Smart Life"));
+      if (back) toast(r.added ? tr("« {name} » est de retour dans Heim", { name: back.name || back.id }) : tr("« {name} » n'est plus dans Smart Life", { name: back.name || back.id }));
+      else {
+        qrResult = r;
+        toast(r.added ? tr("{added} appareil(s) ajouté(s)", { added: r.added }) : r.removed ? tr("Rien de nouveau, mais {n} appareil(s) retiré(s) de Heim : touchez « Remettre »", { n: r.removed }) : tr("Rien de nouveau dans Smart Life"));
+      }
     } catch (e) {
       toast(e.message, 'alert');
     }
@@ -219,10 +225,16 @@
       <button class="btn quiet" disabled={leaving} onclick={leave}>{tr("Déconnecter le compte")}</button>
     </div>
     {#if cloud.removed?.length}
-      <p class="muted small">
-        {tr("Retirés de Heim, donc pas remis : {names}.", { names: cloud.removed.map((r) => r.name || r.id).join(', ') })}
-        <button class="link" disabled={syncing} onclick={() => sync(true)}>{tr("Les remettre")}</button>
-      </p>
+      <h3>{tr("Retirés de Heim")}</h3>
+      <p class="muted small">{tr("Toujours dans Smart Life. Heim ne les remet pas tout seul, puisque vous les avez retirés.")}</p>
+      <ul class="rows">
+        {#each cloud.removed as r (r.id)}
+          <li>
+            <div class="txt"><strong>{r.name || r.id}</strong></div>
+            <button class="btn quiet small" disabled={syncing} onclick={() => sync(r)}>{tr("Remettre")}</button>
+          </li>
+        {/each}
+      </ul>
     {/if}
   {:else}
     {#if cloud?.state === 'reconnect'}
@@ -247,7 +259,7 @@
   {:else}
     <form class="manual" onsubmit={startQr}>
       <label for="tuya-code">{tr("Code utilisateur Smart Life")}</label>
-      <input id="tuya-code" class="input" bind:value={userCode} placeholder={tr("ex. a1B2c3")} autocomplete="off" />
+      <input id="tuya-code" class="input" bind:value={userCode} oninput={() => (codeTouched = true)} placeholder={tr("ex. a1B2c3")} autocomplete="off" />
       <span class="muted small">{tr("Dans l'appli : Moi › Réglages (roue dentée) › Compte et sécurité › Code utilisateur.")}</span>
       <button class="btn" type="submit" disabled={qrBusy || !userCode.trim()}>{qrBusy ? tr("Connexion…") : tr("Afficher le QR code")}</button>
     </form>
@@ -417,6 +429,11 @@
     overflow-wrap: anywhere;
   }
 
+  h3 {
+    margin: 18px 0 4px;
+    font-size: 17px;
+  }
+
   .account {
     display: flex;
     align-items: center;
@@ -429,12 +446,6 @@
     color: var(--alert);
   }
 
-  .link {
-    padding: 0;
-    background: none;
-    color: var(--ink);
-    text-decoration: underline;
-  }
 
   .mini {
     display: grid;

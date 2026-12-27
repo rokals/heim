@@ -637,6 +637,7 @@ impl Core {
         // Ce qui ne sert qu'à la synchro ne vaut pas de couper toutes les connexions.
         let useful = |mut s: tuya::TuyaSettings| {
             s.removed.clear();
+            s.user_code = None;
             s.devices.iter_mut().for_each(|d| d.cloud_name = None);
             s
         };
