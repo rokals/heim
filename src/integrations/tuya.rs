@@ -69,6 +69,14 @@ pub struct TuyaDevice {
     /// La fiche traduite : prend la place de `mapping` quand elle existe.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profile_mapping: BTreeMap<String, DpInfo>,
+    /// Le dernier nom vu dans Smart Life : s'il diffère de `name`, l'appareil a été renommé
+    /// dans Heim, et ce nom-là reste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_name: Option<String>,
+    /// La base des identifiants d'entités, figée quand le nom suit celui de Smart Life : les
+    /// scènes et automatismes gardent leurs appareils.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
 }
 
 impl TuyaDevice {
@@ -83,6 +91,17 @@ impl TuyaDevice {
             default_mapping(self.category.as_deref().unwrap_or(""))
         }
     }
+
+    /// Le début des identifiants de ses entités.
+    pub fn base_slug(&self) -> String {
+        self.slug.clone().unwrap_or_else(|| {
+            slugify(if self.name.is_empty() {
+                &self.id
+            } else {
+                &self.name
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -91,6 +110,100 @@ pub struct TuyaSettings {
     pub enabled: bool,
     #[serde(default)]
     pub devices: Vec<TuyaDevice>,
+    /// Retirés de Heim par l'utilisateur : la synchro Smart Life ne les remet pas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Removed>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Removed {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Ce qu'une fusion a changé.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Merged {
+    /// (identifiant, nom)
+    pub added: Vec<(String, String)>,
+    pub updated: usize,
+    /// Laissés de côté : retirés de Heim par l'utilisateur.
+    pub hidden: usize,
+}
+
+impl TuyaSettings {
+    /// Range des appareils importés : ajoute les nouveaux, met à jour les autres (clé changée…).
+    /// `cloud` : ils viennent du compte Smart Life, dont les noms sont suivis.
+    pub fn merge(
+        &mut self,
+        imported: Vec<TuyaDevice>,
+        cloud: bool,
+        restore: impl Fn(&str) -> bool,
+    ) -> Merged {
+        let mut out = Merged::default();
+        for mut d in imported {
+            if let Some(i) = self.devices.iter().position(|o| o.id == d.id) {
+                let o = &mut self.devices[i];
+                let before = o.clone();
+                if cloud {
+                    if o.cloud_name.as_ref() == Some(&o.name) && o.name != d.name {
+                        o.slug.get_or_insert_with(|| slugify(&o.name));
+                        o.name = d.name.clone();
+                    }
+                    o.cloud_name = Some(d.name);
+                }
+                o.key = d.key;
+                if !d.mapping.is_empty() {
+                    o.mapping = d.mapping;
+                }
+                o.category = d.category.or(o.category.take());
+                o.product_name = d.product_name.or(o.product_name.take());
+                if d.product_id.is_some() && d.product_id != o.product_id {
+                    o.product_id = d.product_id;
+                    o.profile = None;
+                    o.profile_mapping.clear();
+                }
+                if d.ip.is_some() {
+                    o.ip = d.ip;
+                }
+                if d.version.is_some() {
+                    o.version = d.version;
+                }
+                if *o != before {
+                    out.updated += 1;
+                }
+                continue;
+            }
+            if self.removed.iter().any(|r| r.id == d.id) {
+                if !restore(&d.id) {
+                    out.hidden += 1;
+                    continue;
+                }
+                self.removed.retain(|r| r.id != d.id);
+            }
+            if cloud {
+                d.cloud_name = Some(d.name.clone());
+            }
+            // Deux ampoules du même modèle arrivent avec le même nom : sans rien faire, elles
+            // partageraient les mêmes entités.
+            let taken = |slug: &str| self.devices.iter().any(|o| o.base_slug() == slug);
+            if taken(&d.base_slug()) {
+                let slug = (2..)
+                    .map(|n| format!("{}_{n}", slugify(&d.name)))
+                    .find(|s| !taken(s))
+                    .expect("un numéro libre");
+                let n = slug.rsplit('_').next().unwrap_or("2").to_string();
+                let name = format!("{} {n}", d.name);
+                // Numéroté par Heim : ce nom-là ne suit plus celui de Smart Life.
+                d.name = name;
+                d.slug = Some(slug);
+            }
+            out.added.push((d.id.clone(), d.name.clone()));
+            self.devices.push(d);
+        }
+        out
+    }
 }
 
 /// Lit un `devices.json` de tinytuya (ou un `snapshot.json`).
@@ -154,6 +267,8 @@ pub fn import_tinytuya(text: &str) -> Result<Vec<TuyaDevice>, String> {
             product_id: str_of("product_id").or_else(|| str_of("productKey")),
             profile: None,
             profile_mapping: BTreeMap::new(),
+            cloud_name: None,
+            slug: None,
         });
     }
     if out.is_empty() {
@@ -257,7 +372,7 @@ pub fn map_device(d: &TuyaDevice) -> Vec<Mapped> {
         .iter()
         .map(|(dp, i)| (i.code.as_str(), (dp, i)))
         .collect();
-    let base = slugify(if d.name.is_empty() { &d.id } else { &d.name });
+    let base = d.base_slug();
     let mut caps = Attributes::new();
     caps.insert("device_name".into(), json!(d.name));
     caps.insert("manufacturer".into(), json!("Tuya"));
@@ -926,6 +1041,7 @@ impl Conn {
 }
 
 struct DeviceTask {
+    refused: Refused,
     dev: TuyaDevice,
     mapped: Vec<Mapped>,
     registry: RegistryHandle,
@@ -1034,6 +1150,16 @@ impl DeviceTask {
         }
     }
 
+    /// Clé refusée : le compte Smart Life, s'il est relié, en donnera peut-être une nouvelle.
+    fn note_key(&self, error: &str) {
+        if error.contains("clé") {
+            self.refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.dev.id.clone());
+        }
+    }
+
     async fn run(mut self, mut rx: mpsc::Receiver<DeviceMsg>) {
         for m in &self.mapped {
             self.registry.upsert(m.meta.clone()).await;
@@ -1080,10 +1206,14 @@ impl DeviceTask {
                     };
                     match result {
                         Ok(()) => return,
-                        Err(e) => tracing::info!("tuya : {} déconnecté ({e})", self.dev.name),
+                        Err(e) => {
+                            self.note_key(&e);
+                            tracing::info!("tuya : {} déconnecté ({e})", self.dev.name);
+                        }
                     }
                 }
                 Err(e) => {
+                    self.note_key(&e);
                     if !warned {
                         tracing::warn!("tuya : {} : {e}", self.dev.name);
                         warned = true;
@@ -1203,12 +1333,15 @@ impl DeviceTask {
 
 /// Les appareils entendus sur le réseau (id -> annonce), partagés avec la page Réglages.
 pub type Seen = std::sync::Arc<std::sync::Mutex<BTreeMap<String, Announce>>>;
+/// Les appareils dont la clé locale vient d'être refusée (réappairés, sans doute).
+pub type Refused = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
 
 pub async fn run(
     settings: TuyaSettings,
     registry: RegistryHandle,
     bus: Bus,
     seen: Seen,
+    refused: Refused,
     controls: crate::devices::Controls,
 ) -> anyhow::Result<()> {
     let mut bus_rx = bus.subscribe();
@@ -1265,6 +1398,7 @@ pub async fn run(
             );
         }
         let task = DeviceTask {
+            refused: refused.clone(),
             controls: controls.clone(),
             scales: scales(d),
             control_list,

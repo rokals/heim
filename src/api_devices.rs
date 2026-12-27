@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{ApiResult, AppState, bad_request};
+use crate::integrations::tuya_account::{self, Restore};
 use crate::integrations::{matter, tuya};
 
 // ---- Tuya -------------------------------------------------------------------------
@@ -72,12 +73,20 @@ pub async fn put_tuya(
     Json(input): Json<TuyaInput>,
 ) -> ApiResult<impl IntoResponse> {
     let core = app.core();
-    let current: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    core.edit_tuya(|s| edit_list(s, input))
+        .map_err(bad_request)?;
+    core.apply_tuya_settings();
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    Ok(Json(public_tuya(&s)))
+}
+
+/// La liste envoyée par l'interface : ce qu'elle ne dit pas est gardé.
+fn edit_list(current: &mut tuya::TuyaSettings, input: TuyaInput) -> Result<(), String> {
     let mut devices = Vec::new();
     for d in input.devices {
         let id = d.id.trim().to_string();
         if id.is_empty() {
-            return Err(bad_request("chaque appareil doit avoir un identifiant"));
+            return Err("chaque appareil doit avoir un identifiant".into());
         }
         let old = current.devices.iter().find(|o| o.id == id);
         let key = match d
@@ -89,24 +98,22 @@ pub async fn put_tuya(
             None => old.map(|o| o.key.clone()).unwrap_or_default(),
         };
         if key.len() != 16 {
-            return Err(bad_request(format!(
+            return Err(format!(
                 "{} : la clé locale doit faire 16 caractères",
                 if d.name.is_empty() { &id } else { &d.name }
-            )));
+            ));
         }
         let ip = d.ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(ip) = &ip
             && ip.parse::<std::net::Ipv4Addr>().is_err()
         {
-            return Err(bad_request(format!("adresse IP « {ip} » invalide")));
+            return Err(format!("adresse IP « {ip} » invalide"));
         }
         let version = d.version.filter(|v| !v.is_empty());
         if let Some(v) = &version
             && crate::integrations::tuya_proto::Version::parse(v).is_none()
         {
-            return Err(bad_request(format!(
-                "version « {v} » inconnue (3.3, 3.4 ou 3.5)"
-            )));
+            return Err(format!("version « {v} » inconnue (3.3, 3.4 ou 3.5)"));
         }
         devices.push(tuya::TuyaDevice {
             name: if d.name.trim().is_empty() {
@@ -126,18 +133,27 @@ pub async fn put_tuya(
             product_id: old.and_then(|o| o.product_id.clone()),
             profile: old.and_then(|o| o.profile.clone()),
             profile_mapping: old.map(|o| o.profile_mapping.clone()).unwrap_or_default(),
+            cloud_name: old.and_then(|o| o.cloud_name.clone()),
+            slug: old.and_then(|o| o.slug.clone()),
             id,
         });
     }
-    let s = tuya::TuyaSettings {
-        enabled: input.enabled,
-        devices,
-    };
-    core.settings
-        .set(tuya::SETTINGS_KEY, &s)
-        .map_err(bad_request)?;
-    core.apply_tuya_settings();
-    Ok(Json(public_tuya(&s)))
+    // Retirés de la liste : la synchro Smart Life ne doit pas les remettre toute seule.
+    for o in &current.devices {
+        if !devices.iter().any(|d| d.id == o.id) {
+            current.removed.retain(|r| r.id != o.id);
+            current.removed.push(tuya::Removed {
+                id: o.id.clone(),
+                name: o.name.clone(),
+            });
+        }
+    }
+    current
+        .removed
+        .retain(|r| !devices.iter().any(|d: &tuya::TuyaDevice| d.id == r.id));
+    current.enabled = input.enabled;
+    current.devices = devices;
+    Ok(())
 }
 
 /// Ajoute (ou met à jour) les appareils d'un `devices.json` de tinytuya.
@@ -146,57 +162,15 @@ pub async fn import_tuya(
     body: String,
 ) -> ApiResult<impl IntoResponse> {
     let imported = tuya::import_tinytuya(&body).map_err(bad_request)?;
-    Ok(Json(merge_tuya(app.core(), imported).map_err(bad_request)?))
-}
-
-fn merge_tuya(core: &crate::Core, imported: Vec<tuya::TuyaDevice>) -> Result<Value, String> {
-    let mut s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
-    let mut added = 0;
-    let mut updated = 0;
-    for d in imported {
-        match s.devices.iter_mut().find(|o| o.id == d.id) {
-            Some(o) => {
-                updated += 1;
-                o.key = d.key;
-                if !d.mapping.is_empty() {
-                    o.mapping = d.mapping;
-                }
-                o.category = d.category.or(o.category.take());
-                o.product_name = d.product_name.or(o.product_name.take());
-                if d.product_id.is_some() && d.product_id != o.product_id {
-                    o.product_id = d.product_id;
-                    o.profile = None;
-                    o.profile_mapping.clear();
-                }
-                if d.ip.is_some() {
-                    o.ip = d.ip;
-                }
-                if d.version.is_some() {
-                    o.version = d.version;
-                }
-            }
-            None => {
-                s.devices.push(d);
-                added += 1;
-            }
-        }
-    }
-    s.enabled = true;
-    core.settings
-        .set(tuya::SETTINGS_KEY, &s)
-        .map_err(|e| e.to_string())?;
-    core.apply_tuya_settings();
-    // Les fiches tuya-local des appareils importés, sans faire attendre l'import.
-    let bg = core.clone();
-    tokio::spawn(async move {
-        if bg.resolve_tuya_profiles(None).await {
-            bg.apply_tuya_settings();
-        }
-    });
+    let core = app.core();
+    let m = core
+        .merge_tuya(imported, false, &Restore::All, true)
+        .map_err(bad_request)?;
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
     let mut out = public_tuya(&s);
-    out["added"] = json!(added);
-    out["updated"] = json!(updated);
-    Ok(out)
+    out["added"] = json!(m.added.len());
+    out["updated"] = json!(m.updated);
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -213,7 +187,7 @@ pub async fn tuya_qr(Json(input): Json<TuyaQrInput>) -> ApiResult<impl IntoRespo
     let qr = cloud::Cloud::default()
         .qr_start(&code)
         .await
-        .map_err(bad_request)?;
+        .map_err(|e| bad_request(e.to_string()))?;
     let svg = cloud::qr_svg(&cloud::qr_payload(&qr)).map_err(bad_request)?;
     Ok(Json(json!({ "qrcode": qr, "svg": svg })))
 }
@@ -232,18 +206,64 @@ pub async fn tuya_qr_poll(
     let Some(token) = c.qr_result(&qr, &code).await.map_err(bad_request)? else {
         return Ok(Json(json!({ "pending": true })));
     };
-    let list = c.devices(&token).await.map_err(bad_request)?;
-    let total = list.len();
-    let devices = tuya::import_tinytuya(&Value::Array(list).to_string()).unwrap_or_default();
-    let skipped = total - devices.len();
-    let mut out = if devices.is_empty() {
-        json!({ "added": 0, "updated": 0 })
+    // Gardée avant tout le reste : ce QR code ne resservira pas.
+    let core = app.core();
+    core.tuya_account.install(token).await;
+    let r = tuya_account::sync(core, Restore::All, true)
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
+    Ok(Json(synced(core, &r)))
+}
+
+/// Les appareils, et ce que la synchro a changé.
+fn synced(core: &crate::Core, r: &tuya_account::Report) -> Value {
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    let mut out = public_tuya(&s);
+    out["cloud_devices"] = json!(r.total);
+    out["skipped"] = json!(r.skipped);
+    out["added"] = json!(r.added.len());
+    out["updated"] = json!(r.updated);
+    out["removed"] = json!(r.hidden);
+    out
+}
+
+/// Le compte Smart Life relié : état, dernière synchro, dernière erreur. Jamais de jeton.
+pub async fn tuya_cloud_status(State(app): State<AppState>) -> impl IntoResponse {
+    let core = app.core();
+    let s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+    let mut out = core.tuya_account.public();
+    out["removed"] = json!(s.removed);
+    Json(out)
+}
+
+#[derive(Deserialize, Default)]
+pub struct SyncInput {
+    /// Remet aussi les appareils retirés de Heim.
+    #[serde(default)]
+    restore: bool,
+}
+
+pub async fn tuya_cloud_sync(
+    State(app): State<AppState>,
+    input: Option<Json<SyncInput>>,
+) -> ApiResult<impl IntoResponse> {
+    let restore = if input.is_some_and(|i| i.restore) {
+        Restore::All
     } else {
-        merge_tuya(app.core(), devices).map_err(bad_request)?
+        Restore::None
     };
-    out["cloud_devices"] = json!(total);
-    out["skipped"] = json!(skipped);
-    Ok(Json(out))
+    let core = app.core();
+    let r = tuya_account::sync(core, restore, false)
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
+    Ok(Json(synced(core, &r)))
+}
+
+/// Déconnecte le compte : la session est révoquée puis effacée, les appareils et leurs clés
+/// restent.
+pub async fn tuya_cloud_disconnect(State(app): State<AppState>) -> impl IntoResponse {
+    let revoked = app.core().tuya_account.disconnect().await;
+    Json(json!({ "ok": true, "revoked": revoked }))
 }
 
 /// Les appareils Tuya qui s'annoncent sur le réseau (adresse IP, version).
@@ -388,21 +408,21 @@ pub async fn tuya_profile(
     Json(input): Json<ProfileInput>,
 ) -> ApiResult<impl IntoResponse> {
     let core = app.core();
-    let mut s: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
-    let d = s
-        .devices
-        .iter_mut()
-        .find(|d| d.id == id)
-        .ok_or_else(|| bad_request(format!("appareil Tuya inconnu : {id}")))?;
-    if input.on {
-        d.profile = None;
-    } else {
-        d.profile = Some("off".into());
-        d.profile_mapping.clear();
-    }
-    core.settings
-        .set(tuya::SETTINGS_KEY, &s)
-        .map_err(bad_request)?;
+    core.edit_tuya(|s| {
+        let d = s
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| format!("appareil Tuya inconnu : {id}"))?;
+        if input.on {
+            d.profile = None;
+        } else {
+            d.profile = Some("off".into());
+            d.profile_mapping.clear();
+        }
+        Ok(())
+    })
+    .map_err(bad_request)?;
     if input.on {
         core.resolve_tuya_profiles(Some(&id)).await;
     }

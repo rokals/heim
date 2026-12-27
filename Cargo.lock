@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "heim"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -733,9 +733,11 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
+ "webpki-roots",
  "yaml_serde",
  "zip",
 ]

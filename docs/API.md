@@ -117,7 +117,10 @@ GET    /api/tuya | PUT /api/tuya         {"enabled": true, "devices": [{"id", "n
 POST   /api/tuya/import                  contents of a tinytuya devices.json
 POST   /api/tuya/scan                    devices announcing themselves on the network
 POST   /api/tuya/cloud/qr                {"user_code": "..."}   Smart Life login: {"qrcode", "svg"} to scan in the app
-POST   /api/tuya/cloud/poll              {"user_code", "qrcode"}   {"pending": true}, then the devices and local keys, imported
+POST   /api/tuya/cloud/poll              {"user_code", "qrcode"}   {"pending": true}, then the devices, imported; the account stays linked
+GET    /api/tuya/cloud                   {"state": "none|connected|reconnect", "live", "last_sync", "last_error", "removed"}   never a token
+POST   /api/tuya/cloud/sync              read the account again now; {"restore": true} also adds back devices removed from Heim
+DELETE /api/tuya/cloud                   revoke and forget the session; devices and their keys stay
 GET    /api/matter | PUT /api/matter     {"enabled": true, "url": "192.168.1.50:5580"}
 POST   /api/matter/commission            {"code": "MT:..."}
 POST   /api/matter/remove                {"node_id": 4}

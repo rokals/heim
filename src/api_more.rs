@@ -734,12 +734,11 @@ pub async fn set_integration_enabled(
             core.apply_zigbee_settings();
         }
         tuya::INTEGRATION => {
-            let mut s: tuya::TuyaSettings =
-                core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
-            s.enabled = input.enabled;
-            core.settings
-                .set(tuya::SETTINGS_KEY, &s)
-                .map_err(bad_request)?;
+            core.edit_tuya(|s| {
+                s.enabled = input.enabled;
+                Ok(())
+            })
+            .map_err(bad_request)?;
             core.apply_tuya_settings();
         }
         id if id == crate::integrations::mqtt_discovery::INTEGRATION

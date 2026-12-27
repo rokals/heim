@@ -54,8 +54,9 @@ Une clé Zigbee branchée sur la box, et c'est tout : Zigbee2MQTT et un broker M
   l'ouvrir au réseau de la maison pour des appareils Tasmota, Shelly ou ESPHome, chacun avec
   son compte.
 - **Tuya Wi-Fi** : prises, ampoules et interrupteurs (LSC, Lidl…), pilotés en local, sans cloud
-  (protocoles 3.3, 3.4 et 3.5). Les clés locales se récupèrent une fois en scannant un QR code
-  avec l'appli Smart Life (sans compte développeur), ou par un fichier de tinytuya.
+  (protocoles 3.3, 3.4 et 3.5). Un seul QR code à scanner avec l'appli Smart Life (sans
+  compte développeur) : Heim récupère les clés locales, et les appareils ajoutés plus tard dans
+  l'appli arrivent tout seuls. Ou par un fichier de tinytuya.
 - **Matter** par un serveur Matter (celui de Home Assistant, ou python-matter-server).
 - Tous les réglages qu'un appareil propose (couleur, blanc, effets, fondus, état après coupure,
   verrouillage enfant…), mises à jour du logiciel interne, pile et signal d'un coup d'œil.

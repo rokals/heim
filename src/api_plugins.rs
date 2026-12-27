@@ -318,14 +318,15 @@ fn enable_builtin(core: &Core, id: &str, on: bool) {
             }
         }
         "tuya" => {
-            use crate::integrations::tuya;
-            let mut t: tuya::TuyaSettings =
-                core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
-            if !on || !t.devices.is_empty() {
-                t.enabled = on;
-                let _ = core.settings.set(tuya::SETTINGS_KEY, &t);
-                core.apply_tuya_settings();
-            }
+            use crate::integrations::tuya_account;
+            let linked = core.tuya_account.phase() != tuya_account::Phase::None;
+            let _ = core.edit_tuya(|t| {
+                if !on || linked || !t.devices.is_empty() {
+                    t.enabled = on;
+                }
+                Ok(())
+            });
+            core.apply_tuya_settings();
         }
         "matter" => {
             use crate::integrations::matter;

@@ -207,6 +207,12 @@ pub struct Core {
     tuya: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Appareils Tuya entendus sur le réseau (pendant que l'intégration tourne).
     pub tuya_seen: integrations::tuya::Seen,
+    pub tuya_refused: integrations::tuya::Refused,
+    /// Le compte Smart Life relié (session gardée, synchronisation des appareils).
+    pub tuya_account: Arc<integrations::tuya_account::Account>,
+    /// Tenu le temps de relire et réécrire les réglages Tuya : deux changements au même moment
+    /// (synchro, fiches, interface) ne s'effacent pas l'un l'autre.
+    tuya_edit: Arc<std::sync::Mutex<()>>,
     matter: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Le broker MQTT intégré (Zigbee2MQTT, Tasmota, Shelly… s'y branchent).
     pub broker: broker::Broker,
@@ -402,6 +408,9 @@ impl Core {
             zigbee: Arc::new(std::sync::Mutex::new(None)),
             tuya: Arc::new(std::sync::Mutex::new(None)),
             tuya_seen: Default::default(),
+            tuya_refused: Default::default(),
+            tuya_account: integrations::tuya_account::Account::open(&config.data_dir),
+            tuya_edit: Default::default(),
             matter: Arc::new(std::sync::Mutex::new(None)),
             broker: broker::Broker::new(Some(config.data_dir.join("mqtt-retained.json"))),
             zigbee_local: zigbee_local::ZigbeeLocal::detect(&config.data_dir),
@@ -422,6 +431,7 @@ impl Core {
         core.apply_plugins();
         core.spawn_update_checker();
         core.spawn_tuya_profiles();
+        integrations::tuya_account::spawn(core.clone());
         center::spawn(center::Watch {
             center: core.center.clone(),
             notify: core.notify.clone(),
@@ -582,10 +592,11 @@ impl Core {
         }
         let wanted: tuya::TuyaSettings = self.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
         if wanted.enabled && !wanted.devices.is_empty() {
-            let (registry, bus, seen, controls) = (
+            let (registry, bus, seen, refused, controls) = (
                 self.registry.clone(),
                 self.bus.clone(),
                 self.tuya_seen.clone(),
+                self.tuya_refused.clone(),
                 self.controls.clone(),
             );
             *slot = Some(integrations::supervise(
@@ -597,6 +608,7 @@ impl Core {
                         registry.clone(),
                         bus.clone(),
                         seen.clone(),
+                        refused.clone(),
                         controls.clone(),
                     )
                 },
@@ -605,6 +617,60 @@ impl Core {
             self.bus
                 .integration_status(tuya::INTEGRATION, bus::IntegrationState::Stopped, None);
         }
+    }
+
+    /// Modifie les réglages Tuya. Écrits seulement si quelque chose a changé ; renvoie les
+    /// réglages, et si l'intégration est à relancer.
+    pub fn edit_tuya<T>(
+        &self,
+        f: impl FnOnce(&mut integrations::tuya::TuyaSettings) -> Result<T, String>,
+    ) -> Result<(T, bool), String> {
+        use integrations::tuya;
+        let _guard = self.tuya_edit.lock().unwrap_or_else(|e| e.into_inner());
+        let before: tuya::TuyaSettings = self.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
+        let mut after = before.clone();
+        let out = f(&mut after)?;
+        if after == before {
+            return Ok((out, false));
+        }
+        self.settings.set(tuya::SETTINGS_KEY, &after)?;
+        // Ce qui ne sert qu'à la synchro ne vaut pas de couper toutes les connexions.
+        let useful = |mut s: tuya::TuyaSettings| {
+            s.removed.clear();
+            s.devices.iter_mut().for_each(|d| d.cloud_name = None);
+            s
+        };
+        Ok((out, useful(before) != useful(after)))
+    }
+
+    /// Range des appareils importés dans les réglages, et relance Tuya si besoin.
+    pub fn merge_tuya(
+        &self,
+        imported: Vec<integrations::tuya::TuyaDevice>,
+        cloud: bool,
+        restore: &integrations::tuya_account::Restore,
+        enable: bool,
+    ) -> Result<integrations::tuya::Merged, String> {
+        use integrations::tuya_account::Restore;
+        let (merged, apply) = self.edit_tuya(|s| {
+            s.enabled |= enable;
+            Ok(s.merge(imported, cloud, |id| match restore {
+                Restore::All => true,
+                Restore::One(one) => one == id,
+                Restore::None => false,
+            }))
+        })?;
+        if apply {
+            self.apply_tuya_settings();
+            // Les fiches tuya-local des nouveaux, sans faire attendre l'import.
+            let bg = self.clone();
+            tokio::spawn(async move {
+                if bg.resolve_tuya_profiles(None).await {
+                    bg.apply_tuya_settings();
+                }
+            });
+        }
+        Ok(merged)
     }
 
     /// Fiches tuya-local : dès qu'on connaît l'identifiant produit d'un appareil Tuya (annonce
@@ -684,10 +750,27 @@ impl Core {
                 Err(e) => tracing::warn!("tuya : {} : fiche {file} : {e}", d.name),
             }
         }
-        if changed {
-            let _ = self.settings.set(tuya::SETTINGS_KEY, &s);
+        if !changed {
+            return false;
         }
-        changed
+        // Le téléchargement a pu durer : on ne range que les fiches, dans les réglages du moment.
+        self.edit_tuya(|now| {
+            for d in now.devices.iter_mut() {
+                if let Some(n) = s.devices.iter().find(|n| n.id == d.id)
+                    && (d.product_id.is_none() || d.product_id == n.product_id)
+                    && (d.profile.as_deref() != Some("off") || only.is_some())
+                {
+                    d.product_id = n.product_id.clone();
+                    d.profile = n.profile.clone();
+                    d.profile_mapping = n.profile_mapping.clone();
+                    if d.product_name.is_none() {
+                        d.product_name = n.product_name.clone();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .is_ok_and(|(_, apply)| apply)
     }
 
     /// Vérifie les mises à jour toutes les 12 h, et prévient les admins une fois par version.

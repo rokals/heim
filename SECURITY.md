@@ -49,7 +49,11 @@ possible, and the fix ships in a version published through the releases.
   and is never stored; revoke it in Home Assistant afterwards. The Zigbee2MQTT backup it brings
   contains the Zigbee network key.
 - **Tuya through Smart Life**: Heim uses the same public client id as Home Assistant's Tuya
-  integration to read the local keys once; the cloud tokens are dropped right after.
+  integration. The session is kept so that new devices show up by themselves: in its own file
+  (`tuya-session.json`, readable by the `heim` user only), never in the API, the logs or the
+  backups. It is only used to read the device list and local keys; control stays local. Tuya
+  announces new devices over MQTT, always with TLS. *Disconnect the account* revokes the session
+  and deletes the file.
 - **Backups**: a backup file contains everything, including Tuya keys and the MQTT password.
   Keep it to yourself (never in a public repository).
 - **Pi console account** (`heim-admin`): SSH is off. Set the `PI_PASSWORD` secret in the

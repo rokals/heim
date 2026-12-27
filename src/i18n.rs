@@ -1163,6 +1163,35 @@ pub const EN: &[(&str, &str)] = &[
         "Zigbee2MQTT n'a pas répondu dans les 10 secondes : voyez Réglages › Connexions › Zigbee (journal)",
         "Zigbee2MQTT didn’t answer within 10 seconds: see Settings › Connections › Zigbee (log)",
     ),
+    (
+        "aucun compte Smart Life relié",
+        "no Smart Life account linked",
+    ),
+    (
+        "le compte Smart Life est à reconnecter",
+        "the Smart Life account needs reconnecting",
+    ),
+    ("l'heure de la box est fausse", "the box's clock is wrong"),
+    (
+        "Nouvel appareil Tuya ajouté : {}",
+        "New Tuya device added: {}",
+    ),
+    (
+        "Nouveaux appareils Tuya ajoutés : {}",
+        "New Tuya devices added: {}",
+    ),
+    (
+        "Compte Smart Life reconnecté.",
+        "Smart Life account reconnected.",
+    ),
+    (
+        "Le compte Smart Life est à reconnecter : scannez à nouveau le QR code. Les appareils déjà dans Heim marchent toujours.",
+        "The Smart Life account needs reconnecting: scan the QR code again. Devices already in Heim still work.",
+    ),
+    (
+        "« {} » a été retiré de Smart Life. Il reste dans Heim tant que vous ne l'en retirez pas.",
+        "“{}” was removed from Smart Life. It stays in Heim until you remove it there.",
+    ),
 ];
 
 #[cfg(test)]

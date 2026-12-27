@@ -51,8 +51,11 @@ donnée dès que possible, et la correction sort dans une version publiée par l
   n'est jamais enregistré ; supprimez-le ensuite dans Home Assistant. La sauvegarde de
   Zigbee2MQTT qu'il rapporte contient la clé du réseau Zigbee.
 - **Tuya par Smart Life** : Heim utilise le même identifiant client public que l'intégration Tuya
-  de Home Assistant pour lire une fois les clés locales ; les jetons du cloud sont oubliés
-  aussitôt.
+  de Home Assistant. La session est gardée pour que les nouveaux appareils arrivent tout seuls :
+  dans son propre fichier (`tuya-session.json`, lisible par l'utilisateur `heim` seul), jamais
+  dans l'API, les journaux ni les sauvegardes. Elle ne sert qu'à lire la liste des appareils et
+  leurs clés locales ; le pilotage reste local. Tuya annonce les nouveaux appareils par MQTT,
+  toujours chiffré (TLS). « Déconnecter le compte » révoque la session et efface le fichier.
 - **Sauvegardes** : un fichier de sauvegarde contient tout, y compris les clés Tuya et le mot de
   passe MQTT. Gardez-le pour vous (jamais dans un dépôt public).
 - **Compte console du Pi** (`heim-admin`) : SSH est coupé. Définissez le secret `PI_PASSWORD`

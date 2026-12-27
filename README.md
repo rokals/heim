@@ -53,8 +53,9 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
   be opened to the home network for Tasmota, Shelly or ESPHome devices, each with its own
   account.
 - **Tuya Wi-Fi** plugs, bulbs and switches (LSC, Lidl…), controlled locally, without the cloud
-  (protocols 3.3, 3.4 and 3.5). Local keys are fetched once by scanning a QR code with the
-  Smart Life app (no developer account), or imported from tinytuya.
+  (protocols 3.3, 3.4 and 3.5). Scan a QR code once with the Smart Life app
+  (no developer account): Heim fetches the local keys, and devices you add to the app later
+  show up by themselves. Or import them from tinytuya.
 - **Matter** through a Matter server (Home Assistant's, or python-matter-server).
 - Every setting a device offers (colour, white, effects, fades, power-on behaviour, child
   lock…), firmware updates, battery and signal at a glance.

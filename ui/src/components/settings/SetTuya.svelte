@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api, home, toast } from '../../lib/store.svelte.js';
+  import { ago } from '../../lib/house.js';
 
   let { embedded = false } = $props();
 
@@ -16,12 +17,54 @@
   let draft = $state(blank());
 
   async function load() {
-    cfg = await api('/tuya').catch(() => null);
+    cfg = await api('/tuya').catch(() => cfg);
+    cloud = await api('/tuya/cloud').catch(() => cloud);
   }
 
-  onMount(load);
+  // Le compte Smart Life relié : Heim y lit les nouveaux appareils tout seul.
+  let cloud = $state(null);
+  let syncing = $state(false);
+  let leaving = $state(false);
+
+  onMount(() => {
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
+  });
 
   const status = $derived(home.integrations.tuya);
+
+  // Un appareil arrivé tout seul relance Tuya : la liste suit.
+  $effect(() => {
+    void JSON.stringify(home.integrations.tuya);
+    load();
+  });
+
+  async function sync(restore = false) {
+    syncing = true;
+    try {
+      const r = await api('/tuya/cloud/sync', { method: 'POST', body: { restore } });
+      cfg = r;
+      toast(r.added ? tr("{added} appareil(s) ajouté(s)", { added: r.added }) : tr("Rien de nouveau dans Smart Life"));
+    } catch (e) {
+      toast(e.message, 'alert');
+    }
+    syncing = false;
+    load();
+  }
+
+  async function leave() {
+    if (!confirm(tr("Déconnecter le compte Smart Life ? Vos appareils restent dans Heim, mais les nouveaux n'arriveront plus tout seuls."))) return;
+    leaving = true;
+    try {
+      const r = await api('/tuya/cloud', { method: 'DELETE' });
+      qrResult = null;
+      toast(r.revoked ? tr("Compte Smart Life déconnecté") : tr("Compte oublié par Heim. Vous pouvez aussi retirer l'autorisation dans Smart Life."));
+    } catch (e) {
+      toast(e.message, 'alert');
+    }
+    leaving = false;
+    load();
+  }
 
   function deviceState(d) {
     const e = d.entities.map((id) => home.entities[id]).find(Boolean);
@@ -30,8 +73,10 @@
     return e.state.available ? { text: tr("connecté"), ok: true } : { text: tr("injoignable"), bad: true };
   }
 
-  async function save(devices, enabled = cfg.enabled) {
+  // `change` reçoit la liste du moment : un appareil arrivé tout seul entre-temps ne se perd pas.
+  async function save(change, enabled = cfg.enabled) {
     try {
+      const devices = change((await api('/tuya')).devices);
       cfg = await api('/tuya', {
         method: 'PUT',
         body: {
@@ -72,13 +117,13 @@
 
   async function saveEdit(e) {
     e.preventDefault();
-    const list = cfg.devices.map((d) => (d.id === editing.id ? editing : d));
-    if (await save(list)) editing = null;
+    const edited = editing;
+    if (await save((list) => list.map((d) => (d.id === edited.id ? edited : d)))) editing = null;
   }
 
   async function addManual(e) {
     e.preventDefault();
-    if (await save([...cfg.devices, draft], true)) {
+    if (await save((list) => [...list, draft], true)) {
       adding = false;
       draft = blank();
     }
@@ -86,7 +131,7 @@
 
   async function remove(d) {
     if (!confirm(tr("Retirer « {name} » de Heim ?", { name: d.name }))) return;
-    await save(cfg.devices.filter((x) => x.id !== d.id));
+    await save((list) => list.filter((x) => x.id !== d.id));
   }
 
   const known = (id) => cfg?.devices.some((d) => d.id === id);
@@ -132,10 +177,12 @@
         qr = null;
         qrResult = r;
         if (r.devices) cfg = r;
-        toast(tr("{n} appareil(s) Tuya repris", { n: (r.added ?? 0) + (r.updated ?? 0) }));
+        toast(tr("{n} appareil(s) Tuya repris", { n: (r.cloud_devices ?? 0) - (r.skipped ?? 0) }));
+        load();
         scan();
       } catch (err) {
         qr = null;
+        load();
         toast(err.message, 'alert');
       }
     }, 3000);
@@ -149,7 +196,7 @@
 {#if cfg}
   {#if !embedded}
     <label class="check big">
-      <input type="checkbox" checked={cfg.enabled} onchange={(e) => save(cfg.devices, e.currentTarget.checked)} />
+      <input type="checkbox" checked={cfg.enabled} onchange={(e) => save((list) => list, e.currentTarget.checked)} />
       <strong>{tr("Activer Tuya")}</strong>
       {#if status?.detail}<span class="muted">— {status.detail}</span>{/if}
     </label>
@@ -232,8 +279,33 @@
     {/if}
   {/if}
 
-  <h2>{tr("Reprendre les appareils de Smart Life")}</h2>
-  <p class="muted">{tr("Le plus simple : Heim lit une fois vos appareils et leurs clés locales dans votre compte Smart Life (ou Tuya Smart), puis les pilote en local. Les jetons du cloud ne sont pas gardés.")}</p>
+  <h2>{tr("Compte Smart Life")}</h2>
+  {#if cloud?.state === 'connected' && !qr}
+    <div class="account">
+      <span class="dot" class:ok={!cloud.last_error}></span>
+      <div class="txt">
+        <strong>{tr("Compte relié")}</strong>
+        <span>{cloud.live ? tr("Un appareil ajouté dans Smart Life arrive ici tout seul.") : tr("Les nouveaux appareils sont cherchés toutes les 6 h.")}</span>
+        <span>{cloud.last_sync ? tr("Dernière synchro : {ago}", { ago: ago(cloud.last_sync) }) : tr("Première synchro en cours…")}</span>
+        {#if cloud.last_error}<span class="err">{cloud.last_error}</span>{/if}
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn" disabled={syncing} onclick={() => sync()}>{syncing ? tr("Synchronisation…") : tr("Synchroniser maintenant")}</button>
+      <button class="btn quiet" disabled={leaving} onclick={leave}>{tr("Déconnecter le compte")}</button>
+    </div>
+    {#if cloud.removed?.length}
+      <p class="muted small">
+        {tr("Retirés de Heim, donc pas remis : {names}.", { names: cloud.removed.map((r) => r.name || r.id).join(', ') })}
+        <button class="link" disabled={syncing} onclick={() => sync(true)}>{tr("Les remettre")}</button>
+      </p>
+    {/if}
+  {:else}
+    {#if cloud?.state === 'reconnect'}
+      <p class="err">{tr("Smart Life ne reconnaît plus Heim : scannez à nouveau un QR code. Vos appareils continuent de marcher.")}</p>
+    {:else}
+      <p class="muted">{tr("Le plus simple : reliez une fois votre compte Smart Life (ou Tuya Smart). Heim y lit vos appareils et leurs clés locales, puis les pilote en local. Ceux que vous ajouterez plus tard dans l'appli arriveront tout seuls.")}</p>
+    {/if}
   {#if qr}
     <div class="qr">
       <div class="qrimg">{@html qr.svg}</div>
@@ -252,6 +324,7 @@
       <button class="btn" type="submit" disabled={qrBusy || !userCode.trim()}>{qrBusy ? tr("Connexion…") : tr("Afficher le QR code")}</button>
     </form>
   {/if}
+  {/if}
   {#if qrResult}
     <p class="muted">{tr("{total} appareil(s) dans le compte : {added} ajouté(s), {updated} mis à jour, {skipped} ignoré(s) (sous-appareils de passerelle, caméras…).", { total: qrResult.cloud_devices ?? 0, added: qrResult.added ?? 0, updated: qrResult.updated ?? 0, skipped: qrResult.skipped ?? 0 })}</p>
   {/if}
@@ -264,7 +337,7 @@
     <li>{tr("Sur votre PC :")} <code>pip install tinytuya</code> {tr("puis")} <code>python -m tinytuya wizard</code>{tr(", avec l'« Access ID » et l'« Access Secret » du projet.")}</li>
     <li>{tr("Importez ici le fichier")} <code>devices.json</code> {tr("qu'il a créé. Heim reconnaît tout seul prises, ampoules et interrupteurs.")}</li>
   </ol>
-  <p class="muted small">{tr("Si un appareil est aussi relié à Home Assistant par LocalTuya ou Tuya Local, coupez-le là-bas : beaucoup d'appareils Tuya n'acceptent qu'une connexion locale à la fois. Les appareils sur pile (sonnettes, capteurs) dorment et ne parlent qu'au cloud : ils ne marchent pas en local. Changer le Wi-Fi ou réappairer un appareil change sa clé : réimportez alors le fichier.")}</p>
+  <p class="muted small">{tr("Si un appareil est aussi relié à Home Assistant par LocalTuya ou Tuya Local, coupez-le là-bas : beaucoup d'appareils Tuya n'acceptent qu'une connexion locale à la fois. Les appareils sur pile (sonnettes, capteurs) dorment et ne parlent qu'au cloud : ils ne marchent pas en local. Changer le Wi-Fi ou réappairer un appareil change sa clé : avec le compte Smart Life relié, Heim la reprend tout seul ; sinon, réimportez le fichier.")}</p>
 {/if}
 
 <style>
@@ -334,6 +407,25 @@
     font-size: 14px;
     color: var(--muted);
     overflow-wrap: anywhere;
+  }
+
+  .account {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 12px;
+  }
+
+  .err,
+  .txt .err {
+    color: var(--alert);
+  }
+
+  .link {
+    padding: 0;
+    background: none;
+    color: var(--ink);
+    text-decoration: underline;
   }
 
   .mini {

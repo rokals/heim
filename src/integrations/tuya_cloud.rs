@@ -4,17 +4,18 @@
 //! compte développeur. L'utilisateur donne son « code utilisateur » (Smart Life › Moi ›
 //! Réglages › Compte et sécurité › Code utilisateur), Heim affiche un QR code, l'appli le
 //! scanne et autorise l'accès. Heim lit alors la liste des appareils de la maison, avec leur
-//! clé locale et leurs points de données, puis ne parle plus au cloud : tout passe en local.
+//! clé locale et leurs points de données. Le pilotage, lui, passe toujours en local.
 //!
-//! Les jetons ne sont pas conservés : une fois les clés lues, ils sont oubliés.
+//! Ici : les requêtes (chiffrées et signées) seulement. La session est gardée et renouvelée par
+//! `tuya_account`, pour que les appareils ajoutés plus tard arrivent sans nouveau QR code.
 
-use std::collections::BTreeMap;
 #[cfg(feature = "webhook")]
 use std::time::Duration;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 
@@ -143,6 +144,10 @@ pub fn qr_svg(payload: &str) -> Result<String, String> {
 /// Le serveur de la région du compte (donné par Tuya) : seulement un domaine Tuya en https.
 fn check_endpoint(e: &str) -> Result<String, String> {
     let e = e.trim().trim_end_matches('/');
+    #[cfg(test)]
+    if e.starts_with("http://127.0.0.1:") {
+        return Ok(e.to_string());
+    }
     let host = e.strip_prefix("https://").ok_or("serveur Tuya inattendu")?;
     let ok = !host.contains(['/', '@', ':'])
         && (host.ends_with(".iotbing.com")
@@ -157,12 +162,109 @@ fn check_endpoint(e: &str) -> Result<String, String> {
     Ok(e.to_string())
 }
 
-#[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "webhook"), allow(dead_code))]
+/// La session Smart Life. Pas de `Debug` dérivé : un jeton ne doit pas finir dans un journal.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Token {
     pub access_token: String,
     pub refresh_token: String,
     pub endpoint: String,
+    #[serde(default)]
+    pub uid: String,
+    /// Fin de validité de l'`access_token` (ms depuis 1970).
+    pub expires_at: i64,
+    #[serde(default)]
+    pub user_code: String,
+    /// Sert à révoquer la session quand on déconnecte le compte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Token")
+            .field("endpoint", &self.endpoint)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudError {
+    /// Réseau coupé, Tuya en panne, horloge pas encore à l'heure… : à réessayer.
+    Net(String),
+    /// Tuya a répondu non.
+    Refused { code: String, msg: String },
+    /// Pas de session utilisable.
+    NoSession(&'static str),
+}
+
+impl CloudError {
+    /// Tuya ne reconnaît plus notre session (jeton périmé ou révoqué, signature refusée).
+    pub fn is_auth(&self) -> bool {
+        let CloudError::Refused { code, msg } = self else {
+            return false;
+        };
+        let msg = msg.to_lowercase();
+        matches!(
+            code.as_str(),
+            "1004" | "1010" | "1011" | "1012" | "1400" | "-9999999"
+        ) || msg.contains("token")
+            || msg.contains("sign invalid")
+    }
+}
+
+impl std::fmt::Display for CloudError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CloudError::Net(s) => f.write_str(s),
+            CloudError::Refused { msg, .. } => write!(f, "Tuya : {msg}"),
+            CloudError::NoSession(s) => f.write_str(s),
+        }
+    }
+}
+
+/// Une requête chiffrée et signée, prête à partir.
+#[cfg_attr(not(feature = "webhook"), allow(dead_code))]
+struct Sealed {
+    headers: Vec<(&'static str, String)>,
+    query: String,
+    body: String,
+    /// De quoi déchiffrer la réponse.
+    secret: String,
+}
+
+#[cfg_attr(not(feature = "webhook"), allow(dead_code))]
+fn seal(
+    t: &Token,
+    rid: &str,
+    time: &str,
+    query: Option<&Value>,
+    body: Option<&Value>,
+    nonce: impl Fn() -> [u8; 12],
+) -> Sealed {
+    let (hash_key, secret) = request_keys(rid, &t.refresh_token);
+    let enc = |v: Option<&Value>| {
+        v.filter(|p| p.as_object().is_some_and(|o| !o.is_empty()))
+            .map(|p| encrypt(&p.to_string(), &secret, nonce()))
+            .unwrap_or_default()
+    };
+    let (query, body) = (enc(query), enc(body));
+    let headers = [
+        ("X-appKey", CLIENT_ID),
+        ("X-requestId", rid),
+        ("X-sid", ""),
+        ("X-time", time),
+        ("X-token", t.access_token.as_str()),
+    ];
+    let sig = sign(&hash_key, &headers, &query, &body);
+    let mut headers: Vec<_> = headers.map(|(k, v)| (k, v.to_string())).into();
+    headers.push(("X-sign", sig));
+    Sealed {
+        headers,
+        query,
+        body,
+        secret,
+    }
 }
 
 /// Points de données du cloud (`dpStatusRelationDTOS`) → « mapping » à la tinytuya.
@@ -207,6 +309,53 @@ pub fn mapping_of(status: &Value) -> Map<String, Value> {
     out
 }
 
+fn seconds(v: &Value, key: &str) -> i64 {
+    v.get(key)
+        .and_then(|e| e.as_i64().or_else(|| e.as_str()?.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// La session donnée par le QR code validé (`t` est à côté de `result`).
+#[cfg_attr(not(feature = "webhook"), allow(dead_code))]
+fn login_token(r: &Value, user_code: &str) -> Result<Option<Token>, String> {
+    let res = r.get("result").cloned().unwrap_or_default();
+    let s = |k: &str| res.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if s("access_token").is_empty() {
+        return Ok(None);
+    }
+    let at = r
+        .get("t")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    Ok(Some(Token {
+        access_token: s("access_token"),
+        refresh_token: s("refresh_token"),
+        endpoint: check_endpoint(&s("endpoint"))?,
+        uid: s("uid"),
+        expires_at: at + seconds(&res, "expire_time") * 1000,
+        user_code: user_code.to_string(),
+        terminal_id: Some(s("terminal_id")).filter(|t| !t.is_empty()),
+    }))
+}
+
+/// La réponse au renouvellement (en camelCase, contrairement à celle du QR code).
+#[cfg_attr(not(feature = "webhook"), allow(dead_code))]
+fn renewed(old: &Token, v: &Value, at: i64) -> Option<Token> {
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some(Token {
+        access_token: s("accessToken")?,
+        refresh_token: s("refreshToken")?,
+        uid: s("uid").unwrap_or_else(|| old.uid.clone()),
+        expires_at: at + seconds(v, "expireTime") * 1000,
+        ..old.clone()
+    })
+}
+
 /// Un appareil du cloud au format `devices.json` de tinytuya.
 pub fn tinytuya_entry(d: &Value, mapping: Map<String, Value>) -> Value {
     json!({
@@ -239,19 +388,48 @@ impl Default for Cloud {
 }
 
 #[cfg(feature = "webhook")]
-fn answer(v: &Value) -> Result<Value, String> {
+fn answer(v: &Value) -> Result<Value, CloudError> {
     if v.get("success").and_then(Value::as_bool) == Some(true) {
         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
     }
-    let msg = v.get("msg").and_then(Value::as_str).unwrap_or("refusé");
-    Err(format!("Tuya : {msg}"))
+    // Un Pi sans pile d'horloge démarre à une date fausse : Tuya refuse alors la signature,
+    // sans que la session y soit pour quelque chose.
+    if let Some(t) = v.get("t").and_then(Value::as_i64)
+        && (t - chrono::Utc::now().timestamp_millis()).abs() > 5 * 60_000
+    {
+        return Err(CloudError::Net("l'heure de la box est fausse".into()));
+    }
+    Err(CloudError::Refused {
+        code: v
+            .get("code")
+            .map(|c| c.as_str().map(str::to_string).unwrap_or(c.to_string()))
+            .unwrap_or_default(),
+        msg: v
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or("refusé")
+            .to_string(),
+    })
+}
+
+/// Envoie et lit la réponse. L'adresse est retirée des erreurs : elle peut contenir un jeton.
+#[cfg(feature = "webhook")]
+async fn send(req: reqwest::RequestBuilder) -> Result<Value, CloudError> {
+    let net =
+        |e: reqwest::Error| CloudError::Net(format!("Tuya injoignable : {}", e.without_url()));
+    let r = req.send().await.map_err(net)?;
+    let status = r.status();
+    if status.is_server_error() || status.as_u16() == 429 {
+        return Err(CloudError::Net(format!("Tuya injoignable : {status}")));
+    }
+    r.json().await.map_err(net)
 }
 
 #[cfg(feature = "webhook")]
 impl Cloud {
     /// Le jeton du QR code à afficher.
-    pub async fn qr_start(&self, user_code: &str) -> Result<String, String> {
-        let r: Value = self
+    pub async fn qr_start(&self, user_code: &str) -> Result<String, CloudError> {
+        let req = self
             .http
             .post(format!(
                 "{LOGIN_HOST}/v1.0/m/life/home-assistant/qrcode/tokens"
@@ -260,18 +438,12 @@ impl Cloud {
                 ("clientid", CLIENT_ID),
                 ("usercode", user_code),
                 ("schema", SCHEMA),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Tuya injoignable : {e}"))?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
-        answer(&r)?
+            ]);
+        answer(&send(req).await?)?
             .get("qrcode")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| "Tuya n'a pas donné de QR code".into())
+            .ok_or_else(|| CloudError::Net("Tuya n'a pas donné de QR code".into()))
     }
 
     /// `None` tant que le QR code n'est pas scanné et validé dans l'appli.
@@ -282,107 +454,66 @@ impl Cloud {
         {
             return Err("QR code invalide".into());
         }
-        let r: Value = self
+        let req = self
             .http
             .get(format!(
                 "{LOGIN_HOST}/v1.0/m/life/home-assistant/qrcode/tokens/{qrcode}"
             ))
-            .query(&[("clientid", CLIENT_ID), ("usercode", user_code)])
-            .send()
-            .await
-            .map_err(|e| format!("Tuya injoignable : {e}"))?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
+            .query(&[("clientid", CLIENT_ID), ("usercode", user_code)]);
+        let r = send(req).await.map_err(|e| e.to_string())?;
         if r.get("success").and_then(Value::as_bool) != Some(true) {
             return Ok(None);
         }
-        let res = r.get("result").cloned().unwrap_or_default();
-        let s = |k: &str| res.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        if s("access_token").is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Token {
-            access_token: s("access_token"),
-            refresh_token: s("refresh_token"),
-            endpoint: check_endpoint(&s("endpoint"))?,
-        }))
+        login_token(&r, user_code)
     }
 
-    async fn get(&self, t: &Token, path: &str, params: Option<Value>) -> Result<Value, String> {
-        let rid = uuid4();
-        let (hash_key, secret) = request_keys(&rid, &t.refresh_token);
-        let query_enc = params
-            .filter(|p| p.as_object().is_some_and(|o| !o.is_empty()))
-            .map(|p| encrypt(&p.to_string(), &secret, nonce()))
-            .unwrap_or_default();
-        let time = chrono::Utc::now().timestamp_millis().to_string();
-        let headers = [
-            ("X-appKey", CLIENT_ID),
-            ("X-requestId", rid.as_str()),
-            ("X-sid", ""),
-            ("X-time", time.as_str()),
-            ("X-token", t.access_token.as_str()),
-        ];
-        let sig = sign(&hash_key, &headers, &query_enc, "");
-        let mut req = self.http.get(format!("{}{path}", t.endpoint));
-        for (k, v) in headers {
-            req = req.header(k, v);
+    /// Une requête chiffrée. Renvoie la réponse et l'heure de Tuya (ms).
+    pub async fn call(
+        &self,
+        t: &Token,
+        method: &str,
+        path: &str,
+        query: Option<Value>,
+        body: Option<Value>,
+    ) -> Result<(Value, i64), CloudError> {
+        let time = chrono::Utc::now().timestamp_millis();
+        let sealed = seal(
+            t,
+            &uuid4(),
+            &time.to_string(),
+            query.as_ref(),
+            body.as_ref(),
+            nonce,
+        );
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| CloudError::Net(e.to_string()))?;
+        let mut req = self.http.request(method, format!("{}{path}", t.endpoint));
+        for (k, v) in &sealed.headers {
+            req = req.header(*k, v);
         }
-        req = req.header("X-sign", sig);
-        if !query_enc.is_empty() {
-            req = req.query(&[("encdata", query_enc.as_str())]);
+        if !sealed.query.is_empty() {
+            req = req.query(&[("encdata", sealed.query.as_str())]);
         }
-        let r: Value = req
-            .send()
-            .await
-            .map_err(|e| format!("Tuya injoignable : {e}"))?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
-        match answer(&r)? {
+        if !sealed.body.is_empty() {
+            req = req.json(&json!({ "encdata": sealed.body }));
+        }
+        let r = send(req).await?;
+        let at = r.get("t").and_then(Value::as_i64).unwrap_or(time);
+        let v = match answer(&r)? {
             Value::String(enc) => {
-                let plain = decrypt(&enc, &secret)?;
-                Ok(serde_json::from_str(&plain).unwrap_or(Value::String(plain)))
+                let plain = decrypt(&enc, &sealed.secret).map_err(CloudError::Net)?;
+                serde_json::from_str(&plain).unwrap_or(Value::String(plain))
             }
-            other => Ok(other),
-        }
+            other => other,
+        };
+        Ok((v, at))
     }
 
-    /// Tous les appareils des maisons du compte, au format tinytuya.
-    pub async fn devices(&self, t: &Token) -> Result<Vec<Value>, String> {
-        let homes = self.get(t, "/v1.0/m/life/users/homes", None).await?;
-        let mut out = Vec::new();
-        let mut seen = BTreeMap::new();
-        for h in homes.as_array().into_iter().flatten() {
-            let Some(home) = h
-                .get("ownerId")
-                .map(|v| v.as_str().map(str::to_string).unwrap_or(v.to_string()))
-            else {
-                continue;
-            };
-            let list = self
-                .get(
-                    t,
-                    "/v1.0/m/life/ha/home/devices",
-                    Some(json!({ "homeId": home })),
-                )
-                .await?;
-            for d in list.as_array().into_iter().flatten() {
-                let Some(id) = d.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                if seen.insert(id.to_string(), ()).is_some() {
-                    continue;
-                }
-                let status = self
-                    .get(t, &format!("/v1.0/m/life/devices/{id}/status"), None)
-                    .await
-                    .unwrap_or_default();
-                out.push(tinytuya_entry(d, mapping_of(&status)));
-            }
-        }
-        Ok(out)
+    /// Échange le `refresh_token` contre une session neuve (l'ancien ne vaut alors plus rien).
+    pub async fn renew(&self, t: &Token) -> Result<Token, CloudError> {
+        let path = format!("/v1.0/m/token/{}", t.refresh_token);
+        let (v, at) = self.call(t, "GET", &path, None, None).await?;
+        renewed(t, &v, at).ok_or_else(|| CloudError::Net("réponse Tuya illisible".into()))
     }
 }
 
@@ -393,16 +524,29 @@ pub struct Cloud;
 
 #[cfg(not(feature = "webhook"))]
 impl Cloud {
-    pub async fn qr_start(&self, _: &str) -> Result<String, String> {
-        Err("connexion Smart Life absente de ce binaire".into())
+    pub async fn qr_start(&self, _: &str) -> Result<String, CloudError> {
+        Err(CloudError::NoSession(ABSENT))
     }
     pub async fn qr_result(&self, _: &str, _: &str) -> Result<Option<Token>, String> {
-        Err("connexion Smart Life absente de ce binaire".into())
+        Err(ABSENT.into())
     }
-    pub async fn devices(&self, _: &Token) -> Result<Vec<Value>, String> {
-        Err("connexion Smart Life absente de ce binaire".into())
+    pub async fn call(
+        &self,
+        _: &Token,
+        _: &str,
+        _: &str,
+        _: Option<Value>,
+        _: Option<Value>,
+    ) -> Result<(Value, i64), CloudError> {
+        Err(CloudError::NoSession(ABSENT))
+    }
+    pub async fn renew(&self, _: &Token) -> Result<Token, CloudError> {
+        Err(CloudError::NoSession(ABSENT))
     }
 }
+
+#[cfg(not(feature = "webhook"))]
+const ABSENT: &str = "connexion Smart Life absente de ce binaire";
 
 #[cfg(test)]
 mod tests {
@@ -446,6 +590,59 @@ mod tests {
             sign(&hash_key, &h, &enc, ""),
             "5b0a96bda796c09179356b7026a34336d143182927ed63bbfe4688d4e6b3e18e"
         );
+    }
+
+    fn token() -> Token {
+        Token {
+            access_token: "access-token".into(),
+            refresh_token: "refresh-token".into(),
+            endpoint: "https://apigw.tuyaeu.com".into(),
+            uid: "u".into(),
+            expires_at: 0,
+            user_code: "code".into(),
+            terminal_id: Some("term".into()),
+        }
+    }
+
+    /// Le POST : corps chiffré et signature comparés à ceux de `customerapi.py` (aléa figé).
+    #[test]
+    fn post_matches_python_sdk() {
+        let s = seal(
+            &token(),
+            "11111111-2222-4333-8444-555555555555",
+            "1700000000000",
+            None,
+            Some(&json!({ "linkId": "abc" })),
+            || *b"ABCDEFGHJKMN",
+        );
+        assert_eq!(s.secret, "3a214db0cb169460");
+        assert_eq!(s.query, "");
+        assert_eq!(
+            s.body,
+            "QUJDREVGR0hKS01O7UjtFf0VGD9LbtQXv2V8dz8LJwdH39YOl0MycAGzbGw="
+        );
+        let sig = &s.headers.iter().find(|(k, _)| *k == "X-sign").unwrap().1;
+        assert_eq!(
+            sig,
+            "0c22af7f015c35329e11839d8acdc87e6bf831193e6311ff1bca5e87aacb8e5d"
+        );
+    }
+
+    #[test]
+    fn tokens_from_answers() {
+        let r = json!({ "success": true, "t": 1_000_000, "result": {
+            "access_token": "a", "refresh_token": "r", "endpoint": "https://apigw.tuyaeu.com",
+            "expire_time": 7200, "uid": "u1", "terminal_id": "t1" } });
+        let t = login_token(&r, "code").unwrap().unwrap();
+        assert_eq!(t.expires_at, 1_000_000 + 7_200_000);
+        assert_eq!(t.terminal_id.as_deref(), Some("t1"));
+        let v = json!({ "accessToken": "a2", "refreshToken": "r2", "expireTime": 60, "uid": "u1" });
+        let n = renewed(&t, &v, 5_000).unwrap();
+        assert_eq!((n.access_token.as_str(), n.expires_at), ("a2", 65_000));
+        assert_eq!(n.terminal_id.as_deref(), Some("t1"));
+        assert!(renewed(&t, &json!({ "accessToken": "a2" }), 0).is_none());
+        // Rien de secret dans l'affichage de débogage.
+        assert!(!format!("{:?}", token()).contains("-token"));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 pub mod matter;
 pub mod mqtt_discovery;
 pub mod tuya;
+pub mod tuya_account;
 pub mod tuya_cloud;
 pub mod tuya_light;
 pub mod tuya_profile;

@@ -1,6 +1,6 @@
 [package]
 name = "heim"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Heim - noyau domotique léger en Rust (cible : Raspberry Pi Zero 2 W, 512 Mo)"
@@ -16,7 +16,8 @@ path = "src/main.rs"
 [features]
 default = ["webhook"]
 # Notifications sortantes en HTTP(S). Désactivable pour un binaire encore plus petit.
-webhook = ["dep:reqwest"]
+# Avec elles, le compte Smart Life (HTTPS, et MQTT chiffré pour les nouveaux appareils).
+webhook = ["dep:reqwest", "dep:tokio-rustls", "dep:webpki-roots"]
 
 [dependencies]
 # Police de l'écran branché sur la box (rendu sans navigateur).
@@ -26,6 +27,10 @@ axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock", "std"] }
 futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+# MQTT chiffré de Tuya : le TLS et les autorités de certification de reqwest. Pas celui de
+# rumqttc, qui tire une vieille version de rustls-webpki (failles RustSec).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 rumqttc = { version = "0.25.1", default-features = false }
 # Broker MQTT intégré : les paquets sont décodés par rumqttc, bytes vient avec.
 bytes = "1"
