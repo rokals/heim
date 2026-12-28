@@ -83,14 +83,16 @@
       <article class="card">
         <span class="ic"><Icon name={p.icon} size={24} /></span>
         <span class="txt">
-          <span class="top"><strong>{p.name}</strong><span class="badge official"><Icon name="check" size={12} /> {tr("officiel")}</span></span>
+          <span class="top"><strong>{p.name}</strong>{#if p.official}<span class="badge official"><Icon name="check" size={12} /> {tr("officiel")}</span>{:else}<span class="badge">{tr("communauté, vérifié")}</span>{/if}</span>
           <span class="desc">{p.description}</span>
           <span class="meta">
             {p.author ?? 'Heim'}{p.builtin ? ` · ${tr("intégré à Heim")}` : p.version ? ` · v${p.version}` : ''}{p.memory_mb != null ? ` · ${mem(p.memory_mb)}` : ''}
           </span>
           {#if p.memory_note}<span class="meta small">{p.memory_note}</span>{/if}
         </span>
-        {#if p.installed}
+        {#if p.too_new}
+          <span class="meta">{tr("demande un Heim plus récent")}</span>
+        {:else if p.installed}
           <span class="done"><Icon name="check" size={16} /> {tr("Installé")}</span>
         {:else}
           <button class="btn small" disabled={busy || p.available === false} onclick={() => install({ id: p.id }, p.name)}>{busy === p.id ? tr("Installation…") : tr("Installer")}</button>

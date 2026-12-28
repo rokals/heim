@@ -62,8 +62,13 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
 
 ### Plugins
 - **Connections à la carte**: Settings › Connections › Store, by category (connections, display,
-  features, network). Zigbee, Tuya, Matter and **MQTT discovery** (Tasmota, ESPHome, Shelly…) are
-  built in; the MQTT broker is always there.
+  features, network). Zigbee and **MQTT discovery** (Tasmota, ESPHome, Shelly…) are built in; the
+  MQTT broker is always there.
+- **Tuya and Matter are plugins** that come with Heim. Official plugins update by themselves at
+  night, without updating Heim or restarting the box; if a version doesn't start, the previous one
+  comes back.
+- **Removing one** asks what to do with its devices: keep them aside for later, or delete
+  everything.
 - **External plugins** from any GitHub repository, with their memory shown and a clear warning
   (uncertified developer, performance) that must be read for 5 seconds. They run next to Heim,
   never inside it. Writing one: [docs/PLUGINS.md](docs/PLUGINS.md).
@@ -196,10 +201,10 @@ Everything is set up in the interface. A few environment variables exist for spe
 
 ```text
 src/            the core (Rust): registry, scenes, automations, alarm, accounts, API, i18n…
-src/integrations/  zigbee2mqtt, tuya (+ tuya_proto), matter, virtual devices
+src/integrations/  zigbee2mqtt, MQTT discovery, virtual devices
 ui/             the interface (Svelte 5), compiled into a single static/index.html
 packaging/      SD image (pi-gen), systemd service, rollback guard, install.sh
-tests/          end-to-end tests (virtual devices, alarm, accounts, Tuya, Matter)
+tests/          end-to-end tests (virtual devices, alarm, accounts, plugins)
 docs/           API, translating, screenshots
 ```
 
@@ -224,5 +229,5 @@ and Heim talks to it over MQTT: none of its code is included in Heim.
 
 Tuya devices are recognised thanks to the device library of
 [tuya-local](https://github.com/make-all/tuya-local) (MIT, © Nik Rolls, Jason Rumney and
-contributors): Heim ships an index of its product ids and downloads the matching device file on
-demand. Its licence is in [assets/tuya-local](assets/tuya-local/LICENSE-tuya-local.md).
+contributors), used by the
+[Tuya plugin](https://github.com/rokals/heim-plugins/tree/main/plugins/tuya).

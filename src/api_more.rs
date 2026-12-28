@@ -70,10 +70,15 @@ pub async fn get_setting(
         }
         // L'alarme a ses propres routes : le code haché ne sort pas d'ici.
         crate::security::CONFIG_KEY => Some(core.security.config().public()),
-        k if k.starts_with("security.") || k.starts_with("push.") || k.starts_with("update.") => {
+        k if k.starts_with("security.")
+            || k.starts_with("push.")
+            || k.starts_with("update.")
+            || k.starts_with("plugin.")
+            || k == "plugins" =>
+        {
             None
         }
-        // Clés locales Tuya : seulement par /api/tuya, sans les clés.
+        // Anciennes clés locales Tuya, avant que Tuya soit un plugin.
         "tuya" => None,
         _ => value,
     };
@@ -86,6 +91,7 @@ pub fn reserved_key(key: &str) -> bool {
         || key.starts_with("push.")
         || key.starts_with("update")
         || key.starts_with("setup.")
+        || key.starts_with("plugin")
         || matches!(
             key,
             "tuya"
@@ -526,7 +532,7 @@ pub async fn restart(State(app): State<AppState>) -> ApiResult<impl IntoResponse
 
 // ---- Intégrations : la même carte pour toutes ------------------------------------------
 
-use crate::integrations::{matter, tuya, zigbee2mqtt};
+use crate::integrations::zigbee2mqtt;
 
 pub async fn integrations_catalog(
     State(app): State<AppState>,
@@ -556,8 +562,6 @@ pub async fn integrations_catalog(
         devices.len()
     };
     let z: Option<Zigbee2MqttSettings> = core.settings.get(settings::ZIGBEE2MQTT);
-    let t: tuya::TuyaSettings = core.settings.get(tuya::SETTINGS_KEY).unwrap_or_default();
-    let m: matter::MatterSettings = core.settings.get(matter::SETTINGS_KEY).unwrap_or_default();
     let entry = |id: &str,
                  name: &str,
                  description: &str,
@@ -618,63 +622,25 @@ pub async fn integrations_catalog(
         .map(|e| json!(crate::i18n::tr(lang, e)))
         .unwrap_or(Value::Null);
     let plugins = core.plugin_settings();
-    let mut all = vec![
-        entry(
-            zigbee2mqtt::INTEGRATION,
-            "Zigbee",
-            if local.enabled {
-                "Zigbee2MQTT sur la box"
-            } else {
-                "Par Zigbee2MQTT et son broker MQTT"
-            },
-            "plug",
-            z.as_ref().is_some_and(|s| s.enabled),
-            local.enabled || z.as_ref().is_some_and(|s| !s.host.trim().is_empty()),
-            if local.enabled {
-                "Sur la box".to_string()
-            } else {
-                z.as_ref()
-                    .map(|s| format!("{}:{}", s.host, s.port))
-                    .unwrap_or_default()
-            },
-        ),
-        entry(
-            tuya::INTEGRATION,
-            "Tuya",
-            "Prises, ampoules Wi-Fi en local (LSC, Lidl…)",
-            "bolt",
-            t.enabled,
-            !t.devices.is_empty(),
-            format!("{} appareil(s) déclaré(s)", t.devices.len()),
-        ),
-        entry(
-            matter::INTEGRATION,
-            "Matter",
-            "Par le serveur Matter de Home Assistant",
-            "grid",
-            m.enabled,
-            !m.url.trim().is_empty(),
-            m.url.clone(),
-        ),
-    ];
-    // Tuya : le compte Smart Life est-il toujours relié ? Visible sans ouvrir la page.
-    use crate::integrations::tuya_account::Phase;
-    let phase = core.tuya_account.phase();
-    if let Some(e) = all.iter_mut().find(|e| e["id"] == tuya::INTEGRATION) {
-        // Sans appareil encore, un compte relié suffit : les premiers arriveront tout seuls.
-        if phase != Phase::None {
-            e["configured"] = json!(true);
-        }
-        if e["detail"].is_null() {
-            let text = match phase {
-                Phase::None => "compte Smart Life non relié",
-                Phase::Connected => "compte Smart Life relié",
-                Phase::Reconnect => "compte Smart Life à reconnecter",
-            };
-            e["detail"] = json!(crate::i18n::tr(lang, text));
-        }
-        e["partial"] = json!(phase == Phase::Reconnect);
-    }
+    let all = vec![entry(
+        zigbee2mqtt::INTEGRATION,
+        "Zigbee",
+        if local.enabled {
+            "Zigbee2MQTT sur la box"
+        } else {
+            "Par Zigbee2MQTT et son broker MQTT"
+        },
+        "plug",
+        z.as_ref().is_some_and(|s| s.enabled),
+        local.enabled || z.as_ref().is_some_and(|s| !s.host.trim().is_empty()),
+        if local.enabled {
+            "Sur la box".to_string()
+        } else {
+            z.as_ref()
+                .map(|s| format!("{}:{}", s.host, s.port))
+                .unwrap_or_default()
+        },
+    )];
     // Le broker d'abord (toujours là), puis les connexions installées, puis les plugins.
     let mut out = vec![mqtt];
     out.extend(
@@ -699,28 +665,58 @@ pub async fn integrations_catalog(
         e["plugin"] = json!(true);
         out.push(e);
     }
+    let store = core.plugins.store(None).await;
     for p in plugins.installed.values().filter(|p| !p.builtin) {
-        let Some(m) = &p.manifest else { continue };
+        // Pas encore téléchargé : le store dit déjà ce que c'est.
+        let known = store.iter().find(|m| m.id == p.id);
+        let Some(m) = p.manifest.as_ref().or(known) else {
+            continue;
+        };
+        let waiting = !core.plugins.has_binary(&p.id);
         let run = core.plugins.state(&p.id);
+        let said = run.as_ref().and_then(|r| r.status.clone());
+        let native = m.native();
         let status = match (&run, p.enabled) {
             (_, false) => "stopped",
-            (Some(r), true) if r.running => "connected",
-            (Some(r), true) if r.last_exit.is_some() => "failed",
+            (Some(r), true) if r.running && !native => "connected",
+            (Some(r), true) if r.running && r.ready => said
+                .as_deref()
+                .filter(|s| ["starting", "disconnected", "failed"].contains(s))
+                .unwrap_or("connected"),
+            (Some(r), true) if !r.running && r.last_exit.is_some() => "failed",
             _ => "starting",
+        };
+        let detail = if waiting {
+            Some(
+                core.plugins
+                    .trouble
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&p.id)
+                    .cloned()
+                    .unwrap_or_else(|| "installation en cours…".into()),
+            )
+        } else if status == "failed" && said.is_none() {
+            run.as_ref().and_then(|r| r.last_exit.clone())
+        } else {
+            run.as_ref().and_then(|r| r.detail.clone())
         };
         out.push(json!({
             "id": format!("plugin:{}", p.id),
             "plugin": true,
             "external": true,
+            "native": native,
             "official": p.official,
             "name": m.display_name(lang),
             "description": m.description.get(lang),
             "icon": m.icon.clone().unwrap_or_else(|| "grid".into()),
             "enabled": p.enabled,
-            "configured": true,
+            // Allumé, mais rien à joindre tant qu'on n'a pas ouvert sa page.
+            "configured": said.as_deref() != Some("setup"),
+            "partial": said.as_deref() == Some("partial"),
             "status": status,
-            "detail": run.and_then(|r| r.last_exit).filter(|_| status == "failed"),
-            "devices": Value::Null,
+            "detail": detail.map(|d| crate::i18n::tr(lang, &d).into_owned()),
+            "devices": if native && !waiting { json!(count(&p.id)) } else { Value::Null },
             "summary": m.version.clone().map(|v| format!("v{v}")).unwrap_or_default(),
             "memory": core.perf.last().processes.iter().find(|x| x.name == format!("plugin:{}", p.id)).map(|x| x.memory),
         }));
@@ -754,24 +750,16 @@ pub async fn set_integration_enabled(
                 .map_err(bad_request)?;
             core.apply_zigbee_settings();
         }
-        tuya::INTEGRATION => {
-            core.edit_tuya(|s| {
-                s.enabled = input.enabled;
-                Ok(())
-            })
-            .map_err(bad_request)?;
-            core.apply_tuya_settings();
-        }
         id if id == crate::integrations::mqtt_discovery::INTEGRATION
             || id.starts_with("plugin:") =>
         {
             let pid = id.trim_start_matches("plugin:");
-            let mut s = core.plugin_settings();
-            let p = s.installed.get_mut(pid).ok_or_else(|| not_found(pid))?;
-            p.enabled = input.enabled;
-            let p = p.clone();
-            core.settings
-                .set(crate::plugins::SETTINGS_KEY, &s)
+            let p = core
+                .edit_plugins(|s| {
+                    let p = s.installed.get_mut(pid).ok_or("plugin inconnu")?;
+                    p.enabled = input.enabled;
+                    Ok(p.clone())
+                })
                 .map_err(bad_request)?;
             if !p.builtin {
                 core.apply_external(&p);
@@ -797,18 +785,6 @@ pub async fn set_integration_enabled(
                 .set(crate::broker::SETTINGS_KEY, &s)
                 .map_err(bad_request)?;
             core.apply_broker_settings().await.map_err(bad_request)?;
-        }
-        matter::INTEGRATION => {
-            let mut s: matter::MatterSettings =
-                core.settings.get(matter::SETTINGS_KEY).unwrap_or_default();
-            if input.enabled && s.url.trim().is_empty() {
-                return Err(bad_request("indiquez d'abord l'adresse du serveur Matter"));
-            }
-            s.enabled = input.enabled;
-            core.settings
-                .set(matter::SETTINGS_KEY, &s)
-                .map_err(bad_request)?;
-            core.apply_matter_settings();
         }
         _ => return Err(not_found(&name)),
     }

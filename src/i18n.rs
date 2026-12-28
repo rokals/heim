@@ -282,23 +282,7 @@ pub const EN: &[(&str, &str)] = &[
         "chaque appareil doit avoir un identifiant",
         "each device needs an identifier",
     ),
-    (
-        "{} : la clé locale doit faire 16 caractères",
-        "{}: the local key must be 16 characters",
-    ),
     ("adresse IP « {} » invalide", "invalid IP address “{}”"),
-    (
-        "version « {} » inconnue (3.3, 3.4 ou 3.5)",
-        "unknown version “{}” (3.3, 3.4 or 3.5)",
-    ),
-    (
-        "indiquez l'adresse du serveur Matter",
-        "enter the Matter server address",
-    ),
-    (
-        "serveur Matter non configuré",
-        "Matter server not configured",
-    ),
     (
         "ce n'est pas un niveau de pile",
         "this isn’t a battery level",
@@ -452,7 +436,6 @@ pub const EN: &[(&str, &str)] = &[
     ),
     ("fermé", "closed"),
     // Alertes et notifications
-    ("Le serveur Matter", "The Matter server"),
     (
         "{} : {} % de pile. Pensez à la changer.",
         "{}: {} % battery. Remember to change it.",
@@ -683,6 +666,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Processeur", "Processor"),
     ("Carte SD", "SD card"),
     ("Température du processeur", "Processor temperature"),
+    ("Le serveur Matter", "The Matter server"),
     // Plugins
     (
         "identifiant de plugin invalide (a-z, 0-9, - et _, 2 à 40 caractères)",
@@ -865,15 +849,7 @@ pub const EN: &[(&str, &str)] = &[
         "indiquez d'abord l'adresse du broker MQTT",
         "enter the MQTT broker address first",
     ),
-    (
-        "indiquez d'abord l'adresse du serveur Matter",
-        "enter the Matter server address first",
-    ),
     ("{} appareil(s) déclaré(s)", "{} device(s) declared"),
-    (
-        "Par le serveur Matter de Home Assistant",
-        "Through Home Assistant’s Matter server",
-    ),
     (
         "Par Zigbee2MQTT et son broker MQTT",
         "Through Zigbee2MQTT and its MQTT broker",
@@ -890,18 +866,6 @@ pub const EN: &[(&str, &str)] = &[
     ("{} appareil(s), SDK {}", "{} device(s), SDK {}"),
     ("{} ne répond pas", "{} isn’t responding"),
     ("connexion à {} impossible : {}", "can’t connect to {}: {}"),
-    (
-        "le serveur Matter ne s'est pas présenté",
-        "the Matter server didn’t introduce itself",
-    ),
-    (
-        "le serveur Matter n'a pas répondu à temps",
-        "the Matter server didn’t answer in time",
-    ),
-    (
-        "connexion au serveur Matter coupée",
-        "connection to the Matter server lost",
-    ),
     (
         "ce fichier ne contient pas de liste d'appareils",
         "this file doesn’t contain a device list",
@@ -931,19 +895,6 @@ pub const EN: &[(&str, &str)] = &[
         "vecteur d'initialisation invalide",
         "invalid initialisation vector",
     ),
-    (
-        "message illisible (mauvaise clé locale ?)",
-        "unreadable message (wrong local key?)",
-    ),
-    (
-        "la clé locale doit faire 16 caractères (celle-ci en fait {})",
-        "the local key must be 16 characters (this one has {})",
-    ),
-    (
-        "l'appareil refuse la connexion (clé locale incorrecte ?)",
-        "the device refuses the connection (wrong local key?)",
-    ),
-    ("clé locale incorrecte", "wrong local key"),
     (
         "trame trop grande : flux désynchronisé",
         "frame too large: stream out of sync",
@@ -1131,26 +1082,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Home Assistant", "Home Assistant"),
     ("un broker MQTT", "an MQTT broker"),
     (
-        "code utilisateur Smart Life invalide",
-        "invalid Smart Life user code",
-    ),
-    ("serveur Tuya inattendu", "unexpected Tuya server"),
-    ("réponse Tuya illisible", "unreadable Tuya response"),
-    ("réponse Tuya trop courte", "Tuya response too short"),
-    (
-        "réponse Tuya indéchiffrable",
-        "Tuya response can’t be decrypted",
-    ),
-    ("Tuya : {}", "Tuya: {}"),
-    ("Tuya injoignable : {}", "can’t reach Tuya: {}"),
-    ("Tuya n'a pas donné de QR code", "Tuya gave no QR code"),
-    ("QR code invalide", "invalid QR code"),
-    ("QR code manquant", "missing QR code"),
-    (
-        "connexion Smart Life absente de ce binaire",
-        "Smart Life login isn’t built into this binary",
-    ),
-    (
         "Zigbee2MQTT est arrêté : voyez Réglages › Connexions › Zigbee (état et journal)",
         "Zigbee2MQTT is stopped: see Settings › Connections › Zigbee (status and log)",
     ),
@@ -1163,43 +1094,49 @@ pub const EN: &[(&str, &str)] = &[
         "Zigbee2MQTT n'a pas répondu dans les 10 secondes : voyez Réglages › Connexions › Zigbee (journal)",
         "Zigbee2MQTT didn’t answer within 10 seconds: see Settings › Connections › Zigbee (log)",
     ),
-    (
-        "aucun compte Smart Life relié",
-        "no Smart Life account linked",
-    ),
-    (
-        "le compte Smart Life est à reconnecter",
-        "the Smart Life account needs reconnecting",
-    ),
     ("l'heure de la box est fausse", "the box's clock is wrong"),
+    // Plugins
     (
-        "Nouvel appareil Tuya ajouté : {}",
-        "New Tuya device added: {}",
+        "ce plugin demande une version plus récente de Heim : mettez Heim à jour",
+        "this plugin needs a newer Heim: update Heim",
+    ),
+    ("installation en cours…", "installing…"),
+    ("plugin inconnu", "unknown plugin"),
+    ("plugin sans dépôt", "plugin without a repository"),
+    ("plugin retiré", "plugin removed"),
+    (
+        "ce dépôt contient maintenant un autre plugin",
+        "this repository now holds a different plugin",
     ),
     (
-        "Nouveaux appareils Tuya ajoutés : {}",
-        "New Tuya devices added: {}",
+        "la version {} ne démarre pas ({}) : l'ancienne est remise",
+        "version {} doesn’t start ({}): the previous one is back",
     ),
     (
-        "Compte Smart Life reconnecté.",
-        "Smart Life account reconnected.",
+        "la version {} ne démarre pas ({})",
+        "version {} doesn’t start ({})",
+    ),
+    ("il ne répond pas", "it isn’t answering"),
+    (
+        "il n'a pas répondu à l'accueil de Heim",
+        "it didn’t answer Heim’s greeting",
     ),
     (
-        "Le compte Smart Life est à reconnecter : scannez à nouveau le QR code. Les appareils déjà dans Heim marchent toujours.",
-        "The Smart Life account needs reconnecting: scan the QR code again. Devices already in Heim still work.",
+        "ce plugin ne tourne pas : allumez-le d'abord",
+        "this plugin isn’t running: turn it on first",
     ),
     (
-        "« {} » a été retiré de Smart Life. Il reste dans Heim tant que vous ne l'en retirez pas.",
-        "“{}” was removed from Smart Life. It stays in Heim until you remove it there.",
+        "le plugin s'est arrêté avant de répondre",
+        "the plugin stopped before answering",
+    ),
+    ("le plugin ne répond pas", "the plugin isn’t answering"),
+    (
+        "{} est passé en version {} pendant la nuit.",
+        "{} was updated to version {} overnight.",
     ),
     (
-        "compte Smart Life non relié",
-        "Smart Life account not linked",
-    ),
-    ("compte Smart Life relié", "Smart Life account linked"),
-    (
-        "compte Smart Life à reconnecter",
-        "Smart Life account needs reconnecting",
+        "{} n'a pas pu se mettre à jour : {}.",
+        "{} couldn’t update: {}.",
     ),
 ];
 

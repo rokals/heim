@@ -31,12 +31,26 @@ pub struct DeviceControls {
     /// Actions que l'appareil peut envoyer (boutons, télécommandes) : « 1_single »…
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
+    /// L'intégration ajoute ses propres blocs à la fiche (onglet Infos).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
 }
 
 pub type Controls = Arc<Mutex<HashMap<String, DeviceControls>>>;
 
 pub fn lock(c: &Controls) -> std::sync::MutexGuard<'_, HashMap<String, DeviceControls>> {
     c.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Une lampe qui se pilote par ses réglages (`state`, `brightness`, `color`…), et reçoit donc
+/// couleur, effet et fondu en un seul message : Zigbee2MQTT, Tuya, et tout plugin qui les décrit.
+pub fn direct_lamp(controls: &Controls, integration: &str, device_id: &str) -> bool {
+    lock(controls).get(device_id).is_some_and(|d| {
+        d.integration == integration
+            && d.controls
+                .iter()
+                .any(|c| c.get("key").and_then(Value::as_str) == Some("state"))
+    })
 }
 
 /// Valeur d'un contrôle dans l'état reçu (`a.b` : imbriqué).

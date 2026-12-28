@@ -40,6 +40,8 @@ export const home = $state({
   /** entity_id -> instant de la commande, tant que l'appareil n'a pas confirmé */
   pending: {},
   toasts: [],
+  // Plugin → dernière fois que sa page a changé.
+  plugins: {},
   integrations: {},
   targetId: null,
   now: Date.now(),
@@ -376,6 +378,7 @@ function handle(ev) {
       }
       if (ev.key === 'security' || ev.key === 'security.log') loadSecuritySoon();
       if (ev.key === 'home') loadLayout();
+      if (ev.key.startsWith('plugin.')) home.plugins[ev.key.slice(7)] = Date.now();
       break;
     case 'security':
       if (home.security) home.security.status = ev.status;

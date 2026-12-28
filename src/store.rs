@@ -199,6 +199,7 @@ pub fn open(path: &Path) -> anyhow::Result<(StoreHandle, Loaded)> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
+         PRAGMA secure_delete = ON;
          PRAGMA cache_size = -2000;",
     )?;
     migrate(&conn)?;

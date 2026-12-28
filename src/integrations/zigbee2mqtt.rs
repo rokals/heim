@@ -1003,6 +1003,7 @@ impl Bridge {
                     map.insert(
                         id.clone(),
                         crate::devices::DeviceControls {
+                            page: false,
                             integration: INTEGRATION.into(),
                             device_id: id.clone(),
                             name: device.friendly_name.clone(),

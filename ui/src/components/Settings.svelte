@@ -64,7 +64,7 @@
   const current = $derived(PAGES.find((p) => p.id === root));
   const integrationsHint = $derived(
     ['zigbee2mqtt', 'tuya', 'matter']
-      .filter((k) => home.integrations[k])
+      .filter((k) => home.integrations[k] && (k === 'zigbee2mqtt' || home.integrations[k].status !== 'stopped'))
       .map((k) => `${{ zigbee2mqtt: tr("Zigbee"), tuya: tr("Tuya"), matter: tr("Matter") }[k]} : ${ZSTATUS[home.integrations[k].status] ?? home.integrations[k].status}`)
       .join(' · ') || tr("Zigbee, Tuya, Matter"),
   );

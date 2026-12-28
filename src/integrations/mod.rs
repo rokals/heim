@@ -4,14 +4,7 @@
 //! s'arrête sur une erreur, elle est relancée avec un délai croissant (1 s → 60 s),
 //! et le reste de Heim continue de tourner.
 
-pub mod matter;
 pub mod mqtt_discovery;
-pub mod tuya;
-pub mod tuya_account;
-pub mod tuya_cloud;
-pub mod tuya_light;
-pub mod tuya_profile;
-pub mod tuya_proto;
 pub mod virtual_dev;
 pub mod zigbee2mqtt;
 

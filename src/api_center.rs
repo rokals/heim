@@ -99,33 +99,14 @@ pub async fn pinned(State(app): State<AppState>) -> impl IntoResponse {
             "open": "#reglages/systeme",
         }));
     }
-    let installed: crate::plugins::PluginsSettings = core
-        .settings
-        .get(crate::plugins::SETTINGS_KEY)
-        .unwrap_or_default();
-    let store = core
-        .plugins
-        .store(crate::api_plugins::store_url(core, &installed).as_deref())
-        .await;
-    for (id, p) in &installed.installed {
-        if p.builtin || p.source.is_none() {
-            continue;
-        }
-        let have = p.manifest.as_ref().and_then(|m| m.version.clone());
-        let Some(m) = store.iter().find(|m| &m.id == id) else {
-            continue;
-        };
-        if let (Some(new), Some(have)) = (&m.version, &have)
-            && crate::update::newer(new, have)
-        {
-            list.push(json!({
-                "kind": "plugin",
-                "id": id,
-                "title": format!("{} {new}", m.display_name("fr")),
-                "message": format!("Version installée : {have}"),
-                "open": format!("#reglages/integrations/plugin:{id}"),
-            }));
-        }
+    for u in core.plugin_updates().await {
+        list.push(json!({
+            "kind": "plugin",
+            "id": u.id,
+            "title": format!("{} {}", u.name, u.manifest.version.unwrap_or_default()),
+            "message": format!("Version installée : {}", u.have),
+            "open": format!("#reglages/integrations/plugin:{}", u.id),
+        }));
     }
     let sys = crate::sysfiles::status(&core.data_dir);
     if sys["managed"] == true && sys["status"] == "failed" {

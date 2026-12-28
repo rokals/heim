@@ -5,6 +5,8 @@
 install -d "${ROOTFS_DIR}/opt/heim" "${ROOTFS_DIR}/usr/local/lib/heim"
 install -d -m 700 "${ROOTFS_DIR}/var/lib/heim"
 install -m 755 files/heim "${ROOTFS_DIR}/opt/heim/heim"
+# Les plugins livrés avec Heim : Heim en fait sa copie au premier démarrage.
+cp -r files/plugins "${ROOTFS_DIR}/opt/heim/plugins"
 install -m 755 files/heim-guard "${ROOTFS_DIR}/usr/local/lib/heim/heim-guard"
 install -m 755 files/heim-system "${ROOTFS_DIR}/usr/local/lib/heim/heim-system"
 install -m 644 files/heim-system.service "${ROOTFS_DIR}/etc/systemd/system/heim-system.service"

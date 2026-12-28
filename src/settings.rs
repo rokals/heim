@@ -112,7 +112,13 @@ impl Settings {
         let size = serde_json::to_vec(&value)
             .map(|v| v.len())
             .unwrap_or(usize::MAX);
-        if size > MAX_VALUE_BYTES {
+        // Les données d'un plugin (clés, fiches de ses appareils…) ont plus de place.
+        let max = if key.starts_with("plugin.") {
+            crate::plugin_host::MAX_DATA
+        } else {
+            MAX_VALUE_BYTES
+        };
+        if size > max {
             return Err(format!("réglage trop volumineux ({size} octets)"));
         }
         if key.is_empty()

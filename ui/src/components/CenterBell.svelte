@@ -59,7 +59,7 @@
         await api('/update/install', { method: 'POST' });
         toast(tr("Mise à jour lancée : Heim redémarre dans un instant"));
       } else if (p.kind === 'plugin') {
-        await api('/plugins/install', { method: 'POST', body: { id: p.id } });
+        await api(`/plugins/${p.id}/update`, { method: 'POST' });
         toast(tr("Extension mise à jour"));
       }
       await loadPinned();

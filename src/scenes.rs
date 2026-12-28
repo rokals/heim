@@ -754,17 +754,15 @@ impl Engine {
     /// Envoie une cible à un appareil. Une ampoule Zigbee reçoit tout en un seul message
     /// (couleur, effet, fondu compris) ; les autres reçoivent la partie commune.
     async fn send(&self, entity_id: &str, t: &SceneTarget, transition: Option<f64>, source: &str) {
-        // Zigbee et Tuya : par les réglages de l'appareil, comme la tuile (couleur, effet,
-        // fondu compris). Le reste : la commande commune.
-        let direct = self.meta.get(entity_id).and_then(|(integration, device)| {
-            [
-                crate::integrations::zigbee2mqtt::INTEGRATION,
-                crate::integrations::tuya::INTEGRATION,
-            ]
-            .contains(&integration.as_str())
-            .then(|| device.clone().map(|d| (integration.clone(), d)))
-            .flatten()
-        });
+        // Une lampe qui décrit ses réglages (Zigbee, plugins) : par eux, comme la tuile (couleur,
+        // effet, fondu compris). Le reste : la commande commune.
+        let direct = self
+            .meta
+            .get(entity_id)
+            .and_then(|(integration, device)| Some((integration.clone(), device.clone()?)))
+            .filter(|(i, d)| {
+                entity_id.starts_with("light.") && devices::direct_lamp(&self.controls, i, d)
+            });
         if let Some((integration, device)) = direct {
             let zigbee = integration == crate::integrations::zigbee2mqtt::INTEGRATION;
             let keys: Vec<String> = devices::lock(&self.controls)

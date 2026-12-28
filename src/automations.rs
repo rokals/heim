@@ -2584,7 +2584,7 @@ impl Runner {
         }
     }
 
-    /// Couleur ou fondu : envoyé directement à la lampe Zigbee ou Tuya. `None` : impossible
+    /// Couleur ou fondu : envoyé directement à la lampe (Zigbee, plugins). `None` : impossible
     /// (autre intégration), on se rabat sur une commande simple.
     async fn direct_light(
         &self,
@@ -2596,12 +2596,10 @@ impl Runner {
     ) -> Option<String> {
         let e = self.deps.registry.get(entity_id).await?;
         let integration = e.meta.integration.clone();
-        if !matches!(integration.as_str(), "zigbee2mqtt" | "tuya")
-            || !entity_id.starts_with("light.")
-        {
+        let device = e.meta.device_id.clone()?;
+        if !entity_id.starts_with("light.") || !self.deps.effects.direct(&integration, &device) {
             return None;
         }
-        let device = e.meta.device_id.clone()?;
         let mut v = Map::new();
         v.insert("state".into(), json!("ON"));
         if let Some(b) = brightness {

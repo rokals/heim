@@ -333,6 +333,21 @@ impl Center {
         self.changed();
     }
 
+    /// Toutes les situations d'une même famille ont cessé (plugin retiré).
+    pub fn resolve_prefix(&self, prefix: &str) {
+        let keys: Vec<String> = self
+            .lock()
+            .notes
+            .iter()
+            .filter(|n| n.resolved.is_none())
+            .filter_map(|n| n.key.clone())
+            .filter(|k| k.starts_with(prefix))
+            .collect();
+        for k in keys {
+            self.resolve(&k, None);
+        }
+    }
+
     pub fn is_active(&self, key: &str) -> bool {
         self.lock()
             .notes

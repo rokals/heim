@@ -301,7 +301,23 @@ while True:
         snap.processes
     );
 
-    core.plugins.stop("demo");
+    // Réinstallé sans redonner ses réglages : ils restent, et il reste allumé.
+    let (m, src) = core.plugins.fetch_manifest(&url).await.unwrap();
+    let p = core
+        .install_external(Some(m), src, false, &Default::default())
+        .await
+        .unwrap();
+    assert!(p.enabled && p.settings["room"] == "Salon");
+
+    // Tout supprimer : ses annonces retenues partent aussi, son capteur ne revient pas.
+    core.uninstall_external("demo", true).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(core.registry.get("sensor.mqtt_demo_temp").await.is_none());
+    assert!(
+        core.broker
+            .retained_under("homeassistant/sensor/demo")
+            .is_empty()
+    );
     let _ = server.kill().await;
     let _ = std::fs::remove_dir_all(dir);
 }

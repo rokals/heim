@@ -6,8 +6,8 @@
   import Sheet from './Sheet.svelte';
   import LightPanel from './LightPanel.svelte';
   import ControlField from './ControlField.svelte';
-  import { copyText } from '../lib/clipboard.js';
   import Icon from './Icon.svelte';
+  import PluginPage from './settings/PluginPage.svelte';
   import { formatValue, label } from '../lib/format.js';
   import { ago, lastSeen, signal } from '../lib/house.js';
   import { groupControls, isPowerOn, valueAt } from '../lib/controls.js';
@@ -39,20 +39,12 @@
   // Un appareil qui ne répond plus du tout (retiré du réseau, reste d'essai) peut être supprimé.
   const dead = $derived(device.entities.every((e) => e.state?.available !== true));
 
-  // ---- Réglages complets (Zigbee, Tuya) ----
+  // ---- Réglages complets (Zigbee, plugins) ----
   const deviceId = $derived(device.primary.device_id);
   let ctl = $state(null);
   const groups = $derived(groupControls(ctl?.controls ?? []));
   const settings = $derived([...groups.settings].sort((a, b) => Number(isPowerOn(b)) - Number(isPowerOn(a))));
   const update = $derived(ctl?.values?.update);
-  // Tuya : les points de données bruts (numéros), pour comprendre un appareil qui ne suit pas.
-  const rawDps = $derived(
-    ctl?.integration === 'tuya'
-      ? Object.entries(ctl.values ?? {})
-          .filter(([k]) => /^\d+$/.test(k))
-          .sort((a, b) => Number(a[0]) - Number(b[0]))
-      : [],
-  );
   const zigbee = $derived(ctl?.integration === 'zigbee2mqtt');
 
   async function loadControls() {
@@ -179,60 +171,13 @@
     }
   }
 
-  // Fiche tuya-local : quel fichier décrit l'appareil (ou pourquoi aucun).
-  function profileText(info) {
-    const p = info?.profile;
-    if (!p) return info?.product_id ? tr("recherche en cours…") : null;
-    if (p === '-') return tr("aucune fiche tuya-local pour ce produit");
-    if (p === 'off') return tr("fiche tuya-local désactivée");
-    return `tuya-local · ${p.replace(/\.yaml$/, '')}`;
-  }
-
-  // Diagnostic Tuya : préparé d'abord, copié ensuite (l'iPhone veut un appui direct pour copier).
-  let diag = $state(null);
-  async function loadDiag() {
-    try {
-      diag = (await api(`/tuya/devices/${encodeURIComponent(deviceId.replace(/^tuya:/, ''))}/diagnostic`)).text;
-    } catch (e) {
-      toast(e.message, 'alert');
-    }
-  }
-  async function copyDiag() {
-    try {
-      await copyText(diag);
-      toast(tr("Diagnostic copié"));
-    } catch {
-      toast(tr("Copie impossible : sélectionnez le texte à la main"), 'alert');
-    }
-  }
-
-  let profileBusy = $state(false);
-  async function useProfile(on) {
-    profileBusy = true;
-    try {
-      const r = await api(`/tuya/devices/${encodeURIComponent(deviceId.replace(/^tuya:/, ''))}/profile`, { method: 'POST', body: { use: on } });
-      toast(
-        r.profile && !['-', 'off'].includes(r.profile)
-          ? tr("Fiche appliquée : l'appareil redémarre dans Heim")
-          : on
-            ? tr("Pas de fiche tuya-local pour ce produit")
-            : tr("Fiche désactivée"),
-      );
-    } catch (e) {
-      toast(e.message, 'alert');
-    } finally {
-      profileBusy = false;
-    }
-  }
-
   const infoRows = $derived(
     [
       [tr("Fabricant"), ctl?.info?.vendor ?? device.primary.capabilities?.manufacturer],
       [tr("Modèle"), ctl?.info?.description ? `${ctl.info.description} (${ctl.info.model})` : (ctl?.info?.model ?? device.primary.capabilities?.model)],
       [tr("Alimentation"), ctl?.info?.power_source],
       [tr("Logiciel interne"), ctl?.info?.software_build_id ?? ctl?.info?.date_code],
-      [tr("Protocole"), ctl?.info?.protocol ? tr("Tuya {protocol}", { protocol: ctl.info.protocol }) : null],
-      [tr("Fiche d'appareil"), profileText(ctl?.info)],
+      [tr("Protocole"), ctl?.info?.protocol],
       [tr("Identifiant"), deviceId],
     ].filter(([, v]) => v),
   );
@@ -404,41 +349,8 @@
       </dl>
     {/if}
 
-    {#if isAdmin() && deviceId?.startsWith('tuya:') && ctl?.info?.product_id}
-      <p class="profile-row">
-        {#if ctl.info.profile && !['-', 'off'].includes(ctl.info.profile)}
-          <button class="btn quiet" disabled={profileBusy} onclick={() => useProfile(false)}>{tr("Ne pas utiliser cette fiche")}</button>
-        {:else}
-          <button class="btn quiet" disabled={profileBusy} onclick={() => useProfile(true)}>{tr("Chercher une fiche tuya-local")}</button>
-        {/if}
-      </p>
-    {/if}
-
-    {#if isAdmin() && deviceId?.startsWith('tuya:')}
-      <h3>{tr("Un souci avec cet appareil ?")}</h3>
-      {#if diag == null}
-        <p class="muted small">{tr("Servez-vous d'abord de l'appareil, depuis Heim puis depuis Smart Life : Heim note ce qui passe.")}</p>
-        <button class="btn quiet" onclick={loadDiag}>{tr("Préparer le diagnostic")}</button>
-      {:else}
-        <textarea class="input diag" readonly rows="8" value={diag}></textarea>
-        <p class="muted small">{tr("Ni la clé locale, ni l'identifiant, ni l'adresse de l'appareil n'y figurent.")}</p>
-        <div class="row">
-          <button class="btn" onclick={copyDiag}>{tr("Copier")}</button>
-          <button class="btn quiet" onclick={loadDiag}>{tr("Actualiser")}</button>
-        </div>
-      {/if}
-    {/if}
-
-    {#if rawDps.length || ctl?.values?.last_sent}
-      <details class="raw">
-        <summary>{tr("Points de données Tuya")}</summary>
-        <dl class="info">
-          {#each rawDps as [k, v] (k)}<dt>{k}</dt><dd><code>{JSON.stringify(v)}</code></dd>{/each}
-        </dl>
-        {#if ctl?.values?.last_sent}
-          <p class="muted small">{tr("Dernier envoi :")} <code>{JSON.stringify(ctl.values.last_sent)}</code></p>
-        {/if}
-      </details>
+    {#if isAdmin() && ctl?.page}
+      <PluginPage id={ctl.integration} device={deviceId} />
     {/if}
 
     {#if isAdmin()}
@@ -628,35 +540,6 @@
 
   .readings strong {
     text-align: right;
-  }
-
-  .diag {
-    width: 100%;
-    font: 12px/1.4 monospace;
-  }
-
-  .raw {
-    margin: 12px 0;
-  }
-
-  .raw summary {
-    cursor: pointer;
-    color: var(--muted);
-    font-weight: 600;
-    min-height: 36px;
-  }
-
-  .raw code {
-    font-size: 12px;
-    word-break: break-all;
-  }
-
-  .raw .small {
-    font-size: 13px;
-  }
-
-  .profile-row {
-    margin: 4px 0 12px;
   }
 
   .info {

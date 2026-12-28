@@ -9,12 +9,13 @@
   import PluginStore from './PluginStore.svelte';
   import PluginDetail from './PluginDetail.svelte';
   import PairingSheet from '../PairingSheet.svelte';
-  import SetTuya from './SetTuya.svelte';
-  import SetMatter from './SetMatter.svelte';
   import Icon from '../Icon.svelte';
   import { api, home, toast } from '../../lib/store.svelte.js';
 
-  let { detail = '', onnavigate } = $props();
+  let { detail: asked = '', onnavigate } = $props();
+
+  // Les anciens liens (« integrations/tuya ») mènent au plugin.
+  const detail = $derived(['tuya', 'matter'].includes(asked) ? `plugin:${asked}` : asked);
 
   let list = $state([]);
   let busy = $state(null);
@@ -48,9 +49,25 @@
     power = await api('/power_on').catch(() => null);
   }
 
+  // Les plugins officiels se mettent à jour seuls, la nuit (sans redémarrer la box).
+  let auto = $state(null);
+  async function setAuto(on) {
+    try {
+      auto = (await api('/plugins/settings', { method: 'PUT', body: { auto_update: on } })).auto_update;
+    } catch (e) {
+      toast(e.message, 'alert');
+    }
+  }
+
   onMount(() => {
     load();
     loadPower();
+    api('/plugins')
+      .then((r) => (auto = r.auto_update))
+      .catch(() => {});
+    // Un plugin qui s'installe ou change d'état : la liste suit.
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
   });
 
   // L'état change en direct (connexion, nombre d'appareils) : on suit.
@@ -87,6 +104,7 @@
     }
   }
 
+  const nameOf = (id) => (id === 'zigbee2mqtt' ? tr("Zigbee") : (list.find((i) => i.id === `plugin:${id}`)?.name ?? id));
   const current = $derived(list.find((i) => i.id === detail));
   const supported = $derived(power?.devices.filter((d) => d.supported.length) ?? []);
   const BEHAVIORS = [
@@ -110,6 +128,16 @@
       <IntegrationCard {item} busy={busy === item.id} onopen={() => onnavigate(`integrations/${item.id}`)} ontoggle={(on) => toggle(item, on)} />
     {/each}
   </div>
+
+  {#if auto != null}
+    <label class="check auto">
+      <input type="checkbox" checked={auto} onchange={(e) => setAuto(e.currentTarget.checked)} />
+      <span>
+        {tr("Mettre à jour les plugins officiels la nuit")}
+        <small class="muted">{tr("Sans redémarrer la box ni toucher à vos réglages. Si une version ne démarre pas, l'ancienne revient toute seule.")}</small>
+      </span>
+    </label>
+  {/if}
 
   {#if power}
     <section class="power">
@@ -139,7 +167,7 @@
           <summary>{tr("Voir les appareils concernés")}</summary>
           <ul class="rows">
             {#each supported as d (d.device_id)}
-              <li><span>{d.name}</span><span class="muted">{d.integration === 'tuya' ? tr("Tuya") : tr("Zigbee")}{d.current != null ? tr("· actuellement : {current}", { current: d.current }) : ''}</span></li>
+              <li><span>{d.name}</span><span class="muted">{nameOf(d.integration)}{d.current != null ? tr("· actuellement : {current}", { current: d.current }) : ''}</span></li>
             {/each}
           </ul>
         </details>
@@ -160,10 +188,6 @@
       <h2>{tr("Réseau")}</h2>
       <button class="btn quiet" onclick={() => (netmap = true)}><Icon name="flow" size={18} /> {tr("Carte du réseau")}</button>
     {/if}
-  {:else if current.id === 'tuya'}
-    <SetTuya embedded />
-  {:else if current.id === 'matter'}
-    <SetMatter embedded />
   {:else if current.id === 'mqtt'}
     <SetBroker />
   {:else if current.id === 'mqtt_discovery'}
@@ -171,7 +195,7 @@
   {:else if current.id.startsWith('plugin:')}
     <PluginDetail id={current.id.slice(7)} onremoved={() => onnavigate('integrations')} />
   {/if}
-  {#if ['zigbee2mqtt', 'tuya', 'matter', 'mqtt_discovery'].includes(current.id)}
+  {#if ['zigbee2mqtt', 'mqtt_discovery'].includes(current.id)}
     <p class="remove">
       <button class="link danger" onclick={() => uninstallBuiltin(current.id)}>{removing ? tr("Confirmer : retirer {v} des connexions", { v: current.name }) : tr("Retirer cette connexion")}</button>
     </p>
@@ -234,6 +258,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .auto {
+    margin-top: 18px;
   }
 
   .power {

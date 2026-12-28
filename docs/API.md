@@ -84,7 +84,11 @@ GET    /api/plugins                      installed (with run state, memory, sett
 POST   /api/plugins/preview              {"source": "alex/heim-wled"}   reads the manifest, installs nothing
 POST   /api/plugins/install              {"id": "tuya"} | {"source": "alex/heim-wled", "settings": {...}}
 PUT    /api/plugins/{id}                 {"enabled": true, "settings": {...}}
-DELETE /api/plugins/{id}
+DELETE /api/plugins/{id}?erase=false    false: its devices, keys and settings are kept aside; true: everything goes
+POST   /api/plugins/{id}/update         install the latest version (the previous one comes back if it doesn't start)
+GET    /api/plugins/{id}/page           the plugin's page, as blocks (?device=tuya:<id>: what it adds to a device's sheet)
+POST   /api/plugins/{id}/action         {"action", "params", "device"}   a button of that page
+PUT    /api/plugins/settings            {"auto_update": true}
 POST   /api/plugins/{id}/restart | GET /api/plugins/{id}/log
 
 GET    /api/broker                       built-in MQTT broker: settings (no passwords), running, error, clients, retained, received, sent
@@ -113,18 +117,7 @@ POST   /api/setup/step {"step": "look"} | /api/setup/hostname {"name"} | /api/se
 GET    /api/update | POST /api/update/check | POST /api/update/install | PUT /api/update/settings {"repo": "..."}
 POST   /api/system/restart | /api/system/reboot
 
-GET    /api/tuya | PUT /api/tuya         {"enabled": true, "devices": [{"id", "name", "key", "ip", "version"}]}
-POST   /api/tuya/import                  contents of a tinytuya devices.json
-POST   /api/tuya/scan                    devices announcing themselves on the network
-POST   /api/tuya/cloud/qr                {"user_code": "..."}   Smart Life login: {"qrcode", "svg"} to scan in the app
-POST   /api/tuya/cloud/poll              {"user_code", "qrcode"}   {"pending": true}, then the devices, imported; the account stays linked
-GET    /api/tuya/devices/{id}/diagnostic data points and last exchanges, as text to paste in a report (no key, id or address)
-GET    /api/tuya/cloud                   {"state": "none|connected|reconnect", "live", "last_sync", "last_error", "removed", "user_code"}   never a token
-POST   /api/tuya/cloud/sync              read the account again now; {"restore": true} also adds back devices removed from Heim, {"restore_id": "bf..."} only that one
-DELETE /api/tuya/cloud                   revoke and forget the session; devices and their keys stay
-GET    /api/matter | PUT /api/matter     {"enabled": true, "url": "192.168.1.50:5580"}
-POST   /api/matter/commission            {"code": "MT:..."}
-POST   /api/matter/remove                {"node_id": 4}
+
 
 POST   /api/notify                       {"title": "Maison", "message": "Linge terminé", "to": ["person:alex"], "except": ["ecran_cuisine"]}
 GET    /api/notify/targets

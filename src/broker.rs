@@ -811,6 +811,16 @@ impl Broker {
         self.state().retained.get(topic).map(|(p, _)| p.clone())
     }
 
+    /// Les messages retenus dont le sujet commence ainsi.
+    pub fn retained_under(&self, prefix: &str) -> Vec<(String, Bytes)> {
+        self.state()
+            .retained
+            .iter()
+            .filter(|(t, _)| t.starts_with(prefix))
+            .map(|(t, (p, _))| (t.clone(), p.clone()))
+            .collect()
+    }
+
     fn spawn_saver(&self) {
         let Some(file) = self.inner.file.clone() else {
             return;

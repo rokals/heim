@@ -1,6 +1,6 @@
 [package]
 name = "heim"
-version = "0.24.5"
+version = "0.30.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Heim - noyau domotique léger en Rust (cible : Raspberry Pi Zero 2 W, 512 Mo)"
@@ -16,8 +16,8 @@ path = "src/main.rs"
 [features]
 default = ["webhook"]
 # Notifications sortantes en HTTP(S). Désactivable pour un binaire encore plus petit.
-# Avec elles, le compte Smart Life (HTTPS, et MQTT chiffré pour les nouveaux appareils).
-webhook = ["dep:reqwest", "dep:tokio-rustls", "dep:webpki-roots"]
+# Avec elles, les plugins et les mises à jour (téléchargements).
+webhook = ["dep:reqwest"]
 
 [dependencies]
 # Police de l'écran branché sur la box (rendu sans navigateur).
@@ -27,10 +27,6 @@ axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock", "std"] }
 futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
-# MQTT chiffré de Tuya : le TLS et les autorités de certification de reqwest. Pas celui de
-# rumqttc, qui tire une vieille version de rustls-webpki (failles RustSec).
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
-webpki-roots = { version = "1", optional = true }
 rumqttc = { version = "0.25.1", default-features = false }
 # Broker MQTT intégré : les paquets sont décodés par rumqttc, bytes vient avec.
 bytes = "1"
@@ -38,7 +34,7 @@ bytes = "1"
 yaml_serde = "0.10"
 # Sauvegarde de Zigbee2MQTT (zip) reprise depuis Home Assistant ou un autre broker.
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# QR code de connexion Tuya (application Smart Life).
+# QR codes des pages de plugins.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 rusqlite = { version = "0.41.1", features = ["bundled"] }
@@ -53,12 +49,7 @@ p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 aes-gcm = "0.11"
 hkdf = "0.13"
 base64 = "0.23"
-# Tuya local : AES-ECB (3.3/3.4), HMAC-SHA256 (3.4), CRC32, clé de découverte MD5.
-aes = "0.9"
-hmac = "0.13"
-md-5 = "0.11"
-crc32fast = "1"
-# Matter : client WebSocket du serveur Matter.
+# Reprise de Home Assistant (API WebSocket).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "process", "io-util"] }
 tracing = "0.1.44"

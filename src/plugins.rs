@@ -1,16 +1,21 @@
 //! Les plugins : chaque connexion se choisit à la carte.
 //!
-//! - **Intégrés** (Zigbee, Tuya, Matter, découverte MQTT) : déjà dans Heim, « installer »
-//!   veut dire les faire apparaître dans Connexions. Rien à télécharger.
-//! - **Externes** : un dépôt avec un fichier `heim-plugin.json` (nom, catégorie, version,
-//!   programmes compilés par machine avec leur SHA-256, réglages à demander). Heim télécharge
-//!   le programme qui correspond à la box, vérifie l'empreinte, puis le lance à côté de lui :
-//!   un plugin qui plante ne fait pas tomber Heim. Le plugin parle à Heim par le broker MQTT,
-//!   au format de découverte de Home Assistant (voir `integrations::mqtt_discovery`).
+//! - **Intégrés** (Zigbee, découverte MQTT, écran) : déjà dans Heim, « installer » veut dire les
+//!   faire apparaître dans Connexions. Rien à télécharger.
+//! - **À part** (Tuya, Matter, et tous ceux du store ou d'un dépôt) : un programme et son fichier
+//!   `heim-plugin.json` (nom, catégorie, version, programmes compilés par machine avec leur
+//!   SHA-256, réglages à demander). Heim prend celui qui correspond à la box, vérifie son
+//!   empreinte, puis le lance à côté de lui : un plugin qui plante ne fait pas tomber Heim, et
+//!   il se met à jour sans mettre à jour Heim.
 //!
-//! Le store officiel est `plugins/store.json` du dépôt de Heim (une copie est gravée dans le
-//! programme, pour marcher sans Internet). N'importe quel autre dépôt peut être ajouté : il
-//! est alors marqué « communauté ».
+//! Un plugin parle à Heim par son entrée et sa sortie standard (`"api": 1`, voir
+//! [`crate::plugin_host`]) ou, plus simplement, par le broker MQTT au format de découverte de
+//! Home Assistant (voir `integrations::mqtt_discovery`).
+//!
+//! Le store officiel est `store.json` du dépôt des plugins (une copie est gravée dans le
+//! programme, pour marcher sans Internet). N'importe quel autre dépôt peut être ajouté : il est
+//! alors marqué « communauté ». L'installation, les mises à jour et la suppression sont dans
+//! [`crate::plugin_care`].
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -20,16 +25,37 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+
+use crate::Core;
+use crate::plugin_host::{self, Ask, Mouth, Session};
 
 pub const SETTINGS_KEY: &str = "plugins";
 /// Les connexions compilées dans Heim.
-pub const BUILTIN: &[&str] = &[
-    "zigbee2mqtt",
-    "mqtt_discovery",
-    "tuya",
-    "matter",
-    "screen35",
+pub const BUILTIN: &[&str] = &["zigbee2mqtt", "mqtt_discovery", "screen35"];
+/// Des noms dont Heim se sert lui-même : un plugin ne peut pas les prendre.
+const RESERVED: &[&str] = &[
+    "zigbee",
+    "mqtt",
+    "heim",
+    "virtual",
+    "scenes",
+    "timers",
+    "groups",
+    "automations",
+    "presence",
+    "security",
+    "system",
+    "device",
+    "plugin",
+    "plugins",
+    "energy",
+    "update",
+    "alarm",
+    "box",
 ];
+/// Le store officiel.
+pub const STORE_URL: &str = "https://raw.githubusercontent.com/rokals/heim-plugins/main/store.json";
 pub const CATEGORIES: &[&str] = &["connections", "display", "features", "network"];
 const EMBEDDED_STORE: &str = include_str!("../plugins/store.json");
 const MAX_BINARY: usize = 64 * 1024 * 1024;
@@ -119,6 +145,15 @@ pub struct Manifest {
     pub memory_note: Option<Text>,
     #[serde(default)]
     pub builtin: bool,
+    /// Le langage que parle le plugin (voir `plugin_host`). Absent : MQTT seulement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
+    /// Dans le store, mais écrit par quelqu'un d'autre : chaque version y est relue avant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub community: bool,
+    /// Installé d'office avec Heim.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preinstalled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binaries: BTreeMap<String, Binary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -141,6 +176,16 @@ impl Manifest {
         }
     }
 
+    /// Parle-t-il directement à Heim ?
+    pub fn native(&self) -> bool {
+        self.api.is_some()
+    }
+
+    /// Ce Heim comprend-il ce plugin ?
+    pub fn understood(&self) -> bool {
+        self.api.is_none_or(|a| a <= crate::plugin_host::API)
+    }
+
     /// Ce qu'un manifeste externe doit respecter avant d'être installé.
     pub fn validate_external(&self) -> Result<&Binary, String> {
         if !valid_id(&self.id) {
@@ -148,8 +193,16 @@ impl Manifest {
                 "identifiant de plugin invalide (a-z, 0-9, - et _, 2 à 40 caractères)".into(),
             );
         }
-        if BUILTIN.contains(&self.id.as_str()) || self.builtin {
+        if BUILTIN.contains(&self.id.as_str())
+            || RESERVED.contains(&self.id.as_str())
+            || self.builtin
+        {
             return Err("ce nom est réservé à une connexion intégrée".into());
+        }
+        if !self.understood() {
+            return Err(
+                "ce plugin demande une version plus récente de Heim : mettez Heim à jour".into(),
+            );
         }
         if self.name.trim().is_empty() || self.name.len() > 60 {
             return Err("nom de plugin manquant ou trop long".into());
@@ -245,19 +298,49 @@ pub struct Installed {
     pub settings: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<DateTime<Utc>>,
+    /// Une version essayée qui n'a pas démarré : la mise à jour de nuit ne la reprend pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bad_version: Option<String>,
+}
+
+impl Installed {
+    pub fn native(&self) -> bool {
+        self.manifest.as_ref().is_some_and(Manifest::native)
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        self.manifest.as_ref()?.version.as_deref()
+    }
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginsSettings {
     #[serde(default)]
     pub installed: BTreeMap<String, Installed>,
-    /// Le store officiel (par défaut : celui du dépôt de Heim).
+    /// Les plugins officiels se mettent à jour seuls, la nuit.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+    /// La dernière nuit où ils ont été vérifiés.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<chrono::NaiveDate>,
+    /// Le store officiel (par défaut : [`STORE_URL`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_url: Option<String>,
+}
+
+impl Default for PluginsSettings {
+    fn default() -> Self {
+        PluginsSettings {
+            installed: BTreeMap::new(),
+            auto_update: true,
+            checked: None,
+            store_url: None,
+        }
+    }
 }
 
 impl PluginsSettings {
@@ -363,6 +446,11 @@ pub struct RunState {
     pub restarts: u32,
     pub last_exit: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
+    /// Il a répondu à l'accueil de Heim (API v1).
+    pub ready: bool,
+    /// Ce qu'il dit de sa connexion : « connected », « setup », « partial »…
+    pub status: Option<String>,
+    pub detail: Option<String>,
     #[serde(skip)]
     pub log: VecDeque<String>,
 }
@@ -379,12 +467,26 @@ pub struct MqttEnv {
 struct Runtime {
     handle: tokio::task::JoinHandle<()>,
     state: Arc<Mutex<RunState>>,
+    ask: mpsc::Sender<Ask>,
+}
+
+/// Où prendre le programme d'un plugin.
+pub struct Bundled {
+    pub manifest: Manifest,
+    file: PathBuf,
 }
 
 pub struct Plugins {
     pub dir: PathBuf,
     runtime: Mutex<HashMap<String, Runtime>>,
     cache: Mutex<Option<(Instant, Vec<Manifest>)>>,
+    /// Une installation, mise à jour ou suppression à la fois.
+    pub busy: tokio::sync::Mutex<()>,
+    pub edit: Mutex<()>,
+    /// Pourquoi un plugin attendu n'est pas encore là (pas d'Internet…).
+    pub trouble: Mutex<HashMap<String, String>>,
+    /// Dernier manifeste lu chez les plugins de la communauté.
+    pub latest: Mutex<HashMap<String, Manifest>>,
     #[cfg(feature = "webhook")]
     http: reqwest::Client,
 }
@@ -395,6 +497,10 @@ impl Plugins {
             dir: data_dir.join("plugins"),
             runtime: Mutex::new(HashMap::new()),
             cache: Mutex::new(None),
+            busy: Default::default(),
+            edit: Default::default(),
+            trouble: Default::default(),
+            latest: Default::default(),
             #[cfg(feature = "webhook")]
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(120))
@@ -435,6 +541,11 @@ impl Plugins {
         #[cfg(not(feature = "webhook"))]
         let _ = url;
         list
+    }
+
+    /// Au prochain appel, le store est relu en ligne.
+    pub fn forget_store(&self) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     #[cfg(feature = "webhook")]
@@ -487,32 +598,84 @@ impl Plugins {
         self.bin_dir(id).join(name)
     }
 
+    pub fn has_binary(&self, id: &str) -> bool {
+        self.bin_path(id).is_file()
+    }
+
+    /// Les plugins livrés avec Heim (image SD) : `plugins/<id>/` à côté du programme.
+    pub fn bundled(&self, id: &str) -> Option<Bundled> {
+        let root = match std::env::var_os("HEIM_PLUGIN_BUNDLE") {
+            Some(d) => PathBuf::from(d),
+            None => std::env::current_exe().ok()?.parent()?.join("plugins"),
+        };
+        let dir = root.join(id);
+        let raw = std::fs::read(dir.join("heim-plugin.json")).ok()?;
+        let manifest: Manifest = serde_json::from_slice(&raw).ok()?;
+        let file = dir.join("plugin");
+        (manifest.id == id && file.is_file()).then_some(Bundled { manifest, file })
+    }
+
+    /// Met en place le programme livré avec Heim (même contrôle qu'un téléchargement).
+    pub fn unpack(&self, b: &Bundled) -> Result<(), String> {
+        let bin = b.manifest.validate_external()?;
+        let bytes = std::fs::read(&b.file).map_err(|e| e.to_string())?;
+        self.place(&b.manifest.id, &bytes, &bin.sha256)
+    }
+
+    /// Vérifie l'empreinte et range le programme. L'ancien reste à côté, au cas où.
+    fn place(&self, id: &str, bytes: &[u8], sha256: &str) -> Result<(), String> {
+        use sha2::Digest;
+        let got: String = sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !got.eq_ignore_ascii_case(sha256) {
+            return Err(
+                "le programme téléchargé ne correspond pas à son empreinte : rien n'a été installé"
+                    .into(),
+            );
+        }
+        let dir = self.bin_dir(id);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(self.data_dir(id)).map_err(|e| e.to_string())?;
+        let tmp = dir.join("plugin.tmp");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(bytes).map_err(|e| e.to_string())?;
+            // Une coupure de courant juste après ne doit pas laisser un programme vide.
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        let bin = self.bin_path(id);
+        if bin.is_file() {
+            std::fs::rename(&bin, dir.join("plugin.old")).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())
+    }
+
+    /// Remet le programme d'avant la mise à jour.
+    pub fn put_back(&self, id: &str) -> bool {
+        let old = self.bin_dir(id).join("plugin.old");
+        old.is_file() && std::fs::rename(old, self.bin_path(id)).is_ok()
+    }
+
+    pub fn drop_old(&self, id: &str) {
+        let _ = std::fs::remove_file(self.bin_dir(id).join("plugin.old"));
+    }
+
     /// Télécharge le programme du plugin, vérifie son empreinte et le met en place.
     pub async fn download(&self, m: &Manifest) -> Result<(), String> {
         let bin = m.validate_external()?;
         #[cfg(feature = "webhook")]
         {
-            use sha2::Digest;
             let bytes = self.get(&bin.url).await?;
-            let got: String = sha2::Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            if !got.eq_ignore_ascii_case(&bin.sha256) {
-                return Err("le programme téléchargé ne correspond pas à son empreinte : rien n'a été installé".into());
-            }
-            let dir = self.bin_dir(&m.id);
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(self.data_dir(&m.id)).map_err(|e| e.to_string())?;
-            let tmp = dir.join("plugin.tmp");
-            std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-                    .map_err(|e| e.to_string())?;
-            }
-            std::fs::rename(&tmp, self.bin_path(&m.id)).map_err(|e| e.to_string())?;
+            self.place(&m.id, &bytes, &bin.sha256)?;
             Ok(())
         }
         #[cfg(not(feature = "webhook"))]
@@ -522,35 +685,56 @@ impl Plugins {
         }
     }
 
-    pub fn remove_files(&self, id: &str) {
+    /// Efface le programme, et avec `data` ce que le plugin a gardé.
+    pub fn remove_files(&self, id: &str, data: bool) {
         if valid_id(id) {
-            let _ = std::fs::remove_dir_all(self.dir.join(id));
+            let dir = if data {
+                self.dir.join(id)
+            } else {
+                self.bin_dir(id)
+            };
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
     /// Lance (ou relance) un plugin externe. Il est surveillé et relancé s'il s'arrête.
-    pub fn start(self: &Arc<Self>, p: &Installed, mqtt: MqttEnv, lang: String) {
+    pub fn start(self: &Arc<Self>, core: &Core, p: &Installed, mqtt: Option<MqttEnv>) {
         self.stop(&p.id);
         let state = Arc::new(Mutex::new(RunState::default()));
+        let (ask, asks) = mpsc::channel(32);
+        let job = Job {
+            core: core.clone(),
+            plugin: p.clone(),
+            mqtt,
+            state: state.clone(),
+        };
         let me = self.clone();
-        let (id, settings) = (p.id.clone(), Value::Object(p.settings.clone()));
-        let st = state.clone();
-        let handle = tokio::spawn(async move { me.supervise(id, settings, mqtt, lang, st).await });
-        self.runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(p.id.clone(), Runtime { handle, state });
+        let handle = tokio::spawn(async move { me.supervise(job, asks).await });
+        self.lock_runtime()
+            .insert(p.id.clone(), Runtime { handle, state, ask });
+    }
+
+    fn lock_runtime(&self) -> std::sync::MutexGuard<'_, HashMap<String, Runtime>> {
+        self.runtime.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn stop(&self, id: &str) {
-        if let Some(r) = self
-            .runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-        {
+        if let Some(r) = self.lock_runtime().remove(id) {
             r.handle.abort();
         }
+    }
+
+    /// Arrête un plugin et attend qu'il ne puisse plus rien changer dans Heim.
+    pub async fn halt(&self, id: &str) {
+        let r = self.lock_runtime().remove(id);
+        if let Some(r) = r {
+            r.handle.abort();
+            let _ = r.handle.await;
+        }
+    }
+
+    pub fn asker(&self, id: &str) -> Option<mpsc::Sender<Ask>> {
+        self.lock_runtime().get(id).map(|r| r.ask.clone())
     }
 
     pub fn state(&self, id: &str) -> Option<RunState> {
@@ -575,96 +759,196 @@ impl Plugins {
             .unwrap_or_default()
     }
 
-    async fn supervise(
-        self: Arc<Self>,
-        id: String,
-        settings: Value,
-        mqtt: MqttEnv,
-        lang: String,
-        state: Arc<Mutex<RunState>>,
-    ) {
-        use tokio::io::{AsyncBufReadExt, BufReader};
+    async fn supervise(self: Arc<Self>, job: Job, mut asks: mpsc::Receiver<Ask>) {
+        let id = job.plugin.id.clone();
         let mut backoff = Duration::from_secs(2);
         loop {
-            let bin = self.bin_path(&id);
-            let data = self.data_dir(&id);
-            let _ = std::fs::create_dir_all(&data);
-            let mut cmd = tokio::process::Command::new(&bin);
-            cmd.current_dir(&data)
-                .env("HEIM_PLUGIN_ID", &id)
-                .env("HEIM_PLUGIN_DATA", &data)
-                .env("HEIM_PLUGIN_SETTINGS", settings.to_string())
-                .env("HEIM_LANG", &lang)
-                .env("HEIM_MQTT_HOST", &mqtt.host)
-                .env("HEIM_MQTT_PORT", mqtt.port.to_string())
-                .env("HEIM_DISCOVERY_PREFIX", "homeassistant")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true);
-            if let Some(u) = &mqtt.username {
-                cmd.env("HEIM_MQTT_USERNAME", u);
-            }
-            if let Some(p) = &mqtt.password {
-                cmd.env("HEIM_MQTT_PASSWORD", p);
-            }
             let started = Instant::now();
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    {
-                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                        s.running = true;
-                        s.pid = child.id();
-                        s.started_at = Some(Utc::now());
-                    }
-                    tracing::info!("plugin {id} : démarré");
-                    let push = |st: &Arc<Mutex<RunState>>, line: String| {
-                        let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
-                        if s.log.len() >= LOG_LINES {
-                            s.log.pop_front();
-                        }
-                        s.log.push_back(line.chars().take(500).collect());
-                    };
-                    let mut out = child.stdout.take().map(|o| BufReader::new(o).lines());
-                    let mut err = child.stderr.take().map(|o| BufReader::new(o).lines());
-                    let status = loop {
-                        tokio::select! {
-                            l = async { match out.as_mut() { Some(o) => o.next_line().await, None => std::future::pending().await } } => match l {
-                                Ok(Some(l)) => push(&state, l),
-                                _ => out = None,
-                            },
-                            l = async { match err.as_mut() { Some(e) => e.next_line().await, None => std::future::pending().await } } => match l {
-                                Ok(Some(l)) => push(&state, l),
-                                _ => err = None,
-                            },
-                            s = child.wait() => break s,
-                        }
-                    };
-                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                    s.running = false;
-                    s.pid = None;
+            let why = self.live(&job, &mut asks).await;
+            {
+                let mut s = job.state();
+                if s.running {
                     s.restarts += 1;
-                    s.last_exit = Some(match status {
-                        Ok(st) => format!("arrêté ({st})"),
-                        Err(e) => e.to_string(),
-                    });
-                    tracing::warn!(
-                        "plugin {id} : {}, relance dans {backoff:?}",
-                        s.last_exit.clone().unwrap_or_default()
-                    );
                 }
-                Err(e) => {
-                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                    s.last_exit = Some(format!("impossible de lancer le plugin : {e}"));
-                    tracing::warn!("plugin {id} : impossible de lancer {} : {e}", bin.display());
-                }
+                s.running = false;
+                s.ready = false;
+                s.pid = None;
+                s.status = None;
+                s.detail = None;
+                s.last_exit = Some(why.clone());
             }
             if started.elapsed() > Duration::from_secs(120) {
                 backoff = Duration::from_secs(2);
             }
+            tracing::warn!("plugin {id} : {why}, relance dans {backoff:?}");
+            if job.plugin.native() {
+                job.core.plugin_silent(&id).await;
+                job.core.bus.integration_status(
+                    &id,
+                    crate::bus::IntegrationState::Failed,
+                    Some(why),
+                );
+            }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(120));
         }
+    }
+
+    /// Une vie du plugin, de son lancement à son arrêt. Renvoie pourquoi il s'est arrêté.
+    async fn live(&self, job: &Job, asks: &mut mpsc::Receiver<Ask>) -> String {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let p = &job.plugin;
+        let bin = self.bin_path(&p.id);
+        let data = self.data_dir(&p.id);
+        let _ = std::fs::create_dir_all(&data);
+        let native = p.native();
+        let settings = Value::Object(p.settings.clone());
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.current_dir(&data)
+            .env("HEIM_PLUGIN_ID", &p.id)
+            .env("HEIM_PLUGIN_DATA", &data)
+            .env("HEIM_PLUGIN_SETTINGS", settings.to_string())
+            .env("HEIM_LANG", crate::i18n::house_lang())
+            // Le jeton de Heim n'est pas l'affaire des plugins.
+            .env_remove("HEIM_TOKEN")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(if native {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .kill_on_drop(true);
+        if let Some(m) = &job.mqtt {
+            cmd.env("HEIM_MQTT_HOST", &m.host)
+                .env("HEIM_MQTT_PORT", m.port.to_string())
+                .env("HEIM_DISCOVERY_PREFIX", "homeassistant");
+            if let Some(u) = &m.username {
+                cmd.env("HEIM_MQTT_USERNAME", u);
+            }
+            if let Some(p) = &m.password {
+                cmd.env("HEIM_MQTT_PASSWORD", p);
+            }
+        }
+        // Abonné avant le lancement : aucune commande ne se perd.
+        let mut bus = job.core.bus.subscribe();
+        let name = p.manifest.as_ref().map_or_else(
+            || p.id.clone(),
+            |m| m.display_name(&crate::i18n::house_lang()),
+        );
+        let mut session = Session::new(&job.core, &p.id, name).await;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return format!("impossible de lancer le plugin : {e}"),
+        };
+        {
+            let mut s = job.state();
+            s.running = true;
+            s.pid = child.id();
+            s.started_at = Some(Utc::now());
+        }
+        tracing::info!("plugin {} : démarré", p.id);
+        let mouth = child.stdin.take().map(Mouth::new);
+        if let Some(m) = &mouth
+            && let Err(e) = m.say(session.hello(&settings, &data))
+        {
+            return e;
+        }
+        let mut out = child.stdout.take().map(BufReader::new);
+        let mut out_buf = Vec::new();
+        let mut err = child.stderr.take().map(|o| BufReader::new(o).lines());
+        let welcome = tokio::time::sleep(Duration::from_secs(30));
+        tokio::pin!(welcome);
+        loop {
+            let say = tokio::select! {
+                l = async { match out.as_mut() {
+                    Some(o) => plugin_host::read_line(o, &mut out_buf).await,
+                    None => std::future::pending().await,
+                } } => {
+                    match l {
+                        Ok(Some(l)) if native => match serde_json::from_str::<Value>(&l) {
+                            Ok(v) if v.is_object() => {
+                                if let Err(e) = session.on_message(v).await {
+                                    job.log(format!("[heim] refusé : {e}"));
+                                }
+                                let mut s = job.state();
+                                s.ready = session.said.ready;
+                                if s.status != session.said.status || s.detail != session.said.detail {
+                                    s.status = session.said.status.clone();
+                                    s.detail = session.said.detail.clone();
+                                }
+                            }
+                            _ => job.log(l),
+                        },
+                        Ok(Some(l)) => job.log(l),
+                        Ok(None) => out = None,
+                        Err(e) => return e,
+                    }
+                    None
+                }
+                l = async { match err.as_mut() { Some(e) => e.next_line().await, None => std::future::pending().await } } => {
+                    match l {
+                        Ok(Some(l)) => job.log(l),
+                        _ => err = None,
+                    }
+                    None
+                }
+                ev = bus.recv(), if native => match ev {
+                    Ok(ev) => session.from_bus(ev),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("plugin {} : {n} événements perdus", p.id);
+                        None
+                    }
+                    Err(_) => return "Heim s'arrête".into(),
+                },
+                // Une question attend que le plugin soit prêt à répondre.
+                Some(a) = asks.recv(), if session.said.ready => Some(session.ask(a)),
+                _ = &mut welcome, if native && !session.said.ready => {
+                    return "il n'a pas répondu à l'accueil de Heim".into();
+                }
+                s = child.wait() => {
+                    // Ses derniers mots disent souvent pourquoi.
+                    if let Some(e) = err.as_mut() {
+                        while let Ok(Ok(Some(l))) =
+                            tokio::time::timeout(Duration::from_millis(200), e.next_line()).await
+                        {
+                            job.log(l);
+                        }
+                    }
+                    return match s {
+                        Ok(st) => format!("arrêté ({st})"),
+                        Err(e) => e.to_string(),
+                    };
+                }
+            };
+            if let (Some(v), Some(m)) = (say, &mouth)
+                && let Err(e) = m.say(v)
+            {
+                return e;
+            }
+        }
+    }
+}
+
+/// Ce qu'il faut pour faire tourner un plugin.
+struct Job {
+    core: Core,
+    plugin: Installed,
+    mqtt: Option<MqttEnv>,
+    state: Arc<Mutex<RunState>>,
+}
+
+impl Job {
+    fn state(&self) -> std::sync::MutexGuard<'_, RunState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn log(&self, line: String) {
+        let mut s = self.state();
+        if s.log.len() >= LOG_LINES {
+            s.log.pop_front();
+        }
+        s.log.push_back(line.chars().take(500).collect());
     }
 }
 
@@ -691,6 +975,11 @@ mod tests {
         let s = embedded_store();
         for id in BUILTIN {
             assert!(s.iter().any(|m| m.id == *id && m.builtin), "{id}");
+        }
+        for id in ["tuya", "matter"] {
+            let m = s.iter().find(|m| m.id == id).expect(id);
+            assert!(!m.builtin && m.preinstalled && m.native() && m.understood());
+            assert!(m.manifest_url.as_deref().is_some_and(allowed_url));
         }
         assert!(s.iter().all(|m| CATEGORIES.contains(&m.category.as_str())));
     }

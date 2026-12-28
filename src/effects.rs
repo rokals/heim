@@ -170,7 +170,7 @@ struct Lamp {
     integration: String,
     device_id: Option<String>,
     colour: bool,
-    /// Zigbee2MQTT ou Tuya : un message `DeviceSet` complet (couleur, fondu).
+    /// Se pilote par ses réglages : un message `DeviceSet` complet (couleur, fondu).
     direct: bool,
     before: Target,
 }
@@ -179,8 +179,9 @@ impl Lamp {
     fn period(&self, effect: &str) -> f64 {
         match (effect, self.integration.as_str()) {
             ("alert", _) => 0.5,
-            (_, "tuya") => 0.3,
             (_, "zigbee2mqtt") => 1.5,
+            // Wi-Fi : pas de réseau partagé à ménager.
+            _ if self.direct => 0.3,
             _ => 2.0,
         }
     }
@@ -214,6 +215,12 @@ impl Effects {
         let mut r = self.running.lock().unwrap_or_else(|e| e.into_inner());
         r.retain(|_, (_, h)| !h.is_finished());
         r.iter().map(|(k, (e, _))| (k.clone(), e.clone())).collect()
+    }
+
+    /// Cette lampe reçoit-elle couleur et fondu en un seul message ?
+    pub fn direct(&self, integration: &str, device_id: &str) -> bool {
+        integration == crate::integrations::zigbee2mqtt::INTEGRATION
+            || crate::devices::direct_lamp(&self.controls, integration, device_id)
     }
 
     pub fn stop(&self, entity_id: &str) {
@@ -267,8 +274,11 @@ impl Effects {
                 return Err("couleur invalide (#rrggbb attendu)".into());
             }
         }
-        let direct = matches!(e.meta.integration.as_str(), "zigbee2mqtt" | "tuya")
-            && e.meta.device_id.is_some();
+        let direct = e
+            .meta
+            .device_id
+            .as_ref()
+            .is_some_and(|d| self.direct(&e.meta.integration, d));
         let lamp = Lamp {
             entity_id: e.meta.entity_id.clone(),
             integration: e.meta.integration.clone(),

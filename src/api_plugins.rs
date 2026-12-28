@@ -1,29 +1,21 @@
-//! Routes de la v0.17 : les plugins (store, installation, réglages, journal).
+//! Les plugins : store, installation, mise à jour, réglages, page, journal, suppression.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::Core;
 use crate::api::{ApiResult, AppState, bad_request, not_found};
-use crate::plugins::{self, Installed, Manifest, PluginsSettings};
+use crate::plugin_host;
+use crate::plugins::{self, Installed, Manifest};
 use crate::settings::{self, Zigbee2MqttSettings};
 
 fn lang(headers: &axum::http::HeaderMap) -> String {
     crate::api::lang_of(headers).to_string()
-}
-
-pub fn store_url(core: &Core, s: &PluginsSettings) -> Option<String> {
-    s.store_url.clone().or_else(|| {
-        let up: crate::update::UpdateSettings = core
-            .settings
-            .get(crate::update::SETTINGS_KEY)
-            .unwrap_or_default();
-        up.repo()
-            .map(|r| format!("https://raw.githubusercontent.com/{r}/main/plugins/store.json"))
-    })
 }
 
 /// Un plugin tel que l'interface le montre (store ou installé).
@@ -41,7 +33,9 @@ fn view(m: &Manifest, lang: &str) -> Value {
         "builtin": m.builtin,
         "homepage": m.homepage,
         "permissions": m.permissions,
-        "available": m.builtin || plugins::arch_key().is_some_and(|k| m.binaries.contains_key(k)) || m.manifest_url.is_some(),
+        "native": m.native(),
+        "too_new": !m.understood(),
+        "available": m.builtin || m.understood() && (plugins::arch_key().is_some_and(|k| m.binaries.contains_key(k)) || m.manifest_url.is_some()),
     })
 }
 
@@ -57,11 +51,11 @@ fn usage(core: &Core, id: &str) -> Value {
 }
 
 fn installed_view(core: &Core, p: &Installed, store: &[Manifest], lang: &str) -> Value {
-    let m = if p.builtin {
-        store.iter().find(|m| m.id == p.id).cloned()
-    } else {
-        p.manifest.clone()
-    };
+    // Pas encore téléchargé : le store en dit déjà l'essentiel.
+    let m = p
+        .manifest
+        .clone()
+        .or_else(|| store.iter().find(|m| m.id == p.id).cloned());
     let mut v = m
         .as_ref()
         .map(|m| view(m, lang))
@@ -84,6 +78,15 @@ fn installed_view(core: &Core, p: &Installed, store: &[Manifest], lang: &str) ->
         v["settings"] = json!(plugins::public_settings(&defs, &p.settings));
         v["run"] = json!(core.plugins.state(&p.id));
         v["usage"] = usage(core, &p.id);
+        v["waiting"] = json!(p.manifest.is_none() || !core.plugins.has_binary(&p.id));
+        v["trouble"] = json!(
+            core.plugins
+                .trouble
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&p.id)
+                .map(|t| crate::i18n::tr(lang, t).into_owned())
+        );
     }
     v
 }
@@ -95,18 +98,28 @@ pub async fn list(
     let core = app.core();
     let lang = lang(&headers);
     let s = core.plugin_settings();
-    let store = core.plugins.store(store_url(core, &s).as_deref()).await;
+    let store = core.plugin_store().await;
+    let updates = core.plugin_updates().await;
     let installed: Vec<Value> = s
         .installed
         .values()
-        .map(|p| installed_view(core, p, &store, &lang))
+        .map(|p| {
+            let mut v = installed_view(core, p, &store, &lang);
+            v["update"] = json!(
+                updates
+                    .iter()
+                    .find(|u| u.id == p.id)
+                    .and_then(|u| u.manifest.version.clone())
+            );
+            v
+        })
         .collect();
     let catalog: Vec<Value> = store
         .iter()
         .map(|m| {
             let mut v = view(m, &lang);
             v["installed"] = json!(s.has(&m.id));
-            v["official"] = json!(true);
+            v["official"] = json!(!m.community);
             v
         })
         .collect();
@@ -115,6 +128,7 @@ pub async fn list(
         "store": catalog,
         "categories": plugins::CATEGORIES,
         "arch": plugins::arch_key(),
+        "auto_update": s.auto_update,
     }))
 }
 
@@ -161,9 +175,8 @@ pub async fn install(
 ) -> ApiResult<impl IntoResponse> {
     let core = app.core();
     let lang = lang(&headers);
-    let mut s = core.plugin_settings();
-    let store = core.plugins.store(store_url(core, &s).as_deref()).await;
-    let (manifest, source, official) = match (&input.id, &input.source) {
+    let store = core.plugin_store().await;
+    let entry = match (&input.id, &input.source) {
         (Some(id), _) => {
             let m = store
                 .iter()
@@ -171,18 +184,14 @@ pub async fn install(
                 .cloned()
                 .ok_or_else(|| not_found(id))?;
             if m.builtin {
-                (m, None, true)
+                install_builtin(core, id).map_err(bad_request)?
             } else {
                 let url = m
                     .manifest_url
-                    .clone()
                     .ok_or_else(|| bad_request("plugin du store sans manifeste"))?;
-                let (full, url) = core
-                    .plugins
-                    .fetch_manifest(&url)
+                core.install_external(None, url, !m.community, &input.settings)
                     .await
-                    .map_err(bad_request)?;
-                (full, Some(url), true)
+                    .map_err(bad_request)?
             }
         }
         (None, Some(src)) => {
@@ -191,91 +200,132 @@ pub async fn install(
                 .fetch_manifest(src)
                 .await
                 .map_err(bad_request)?;
-            (m, Some(url), false)
+            // Le dépôt d'un plugin du store, ajouté à la main : c'est bien l'officiel.
+            let official = store.iter().any(|s| {
+                s.id == m.id && !s.community && s.manifest_url.as_deref() == Some(url.as_str())
+            });
+            core.install_external(Some(m), url, official, &input.settings)
+                .await
+                .map_err(bad_request)?
         }
         (None, None) => return Err(bad_request("indiquez un plugin ou un dépôt")),
     };
-    if s.has(&manifest.id) && manifest.builtin {
-        return Err(bad_request("déjà installé"));
-    }
-    if let Some(other) = s.installed.get(&manifest.id)
-        && other.source != source
-    {
-        return Err(bad_request(format!(
-            "un autre plugin « {} » est déjà installé",
-            manifest.id
-        )));
-    }
-    let mut entry = Installed {
-        id: manifest.id.clone(),
-        builtin: manifest.builtin,
-        source: source.clone(),
-        official,
-        enabled: true,
-        installed_at: Some(chrono::Utc::now()),
-        ..Default::default()
-    };
-    if manifest.builtin {
-        enable_builtin(core, &manifest.id, true);
-    } else {
-        entry.settings = plugins::clean_settings(&manifest.settings, &input.settings)
-            .or_else(|e| {
-                // Réglages obligatoires pas encore saisis : le plugin s'installe éteint.
-                entry.enabled = false;
-                plugins::clean_settings(
-                    &manifest
-                        .settings
-                        .iter()
-                        .cloned()
-                        .map(|mut d| {
-                            d.required = false;
-                            d
-                        })
-                        .collect::<Vec<_>>(),
-                    &input.settings,
-                )
-                .map_err(|_| e)
-            })
-            .map_err(bad_request)?;
-        core.plugins
-            .download(&manifest)
-            .await
-            .map_err(bad_request)?;
-        entry.manifest = Some(manifest.clone());
-        // Un plugin externe parle par la découverte MQTT.
-        if !s.has("mqtt_discovery") {
-            s.installed.insert(
-                "mqtt_discovery".into(),
-                Installed {
-                    id: "mqtt_discovery".into(),
-                    builtin: true,
-                    official: true,
-                    enabled: true,
-                    installed_at: Some(chrono::Utc::now()),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-    s.installed.insert(manifest.id.clone(), entry.clone());
-    core.settings
-        .set(plugins::SETTINGS_KEY, &s)
-        .map_err(bad_request)?;
-    core.apply_discovery();
-    if !entry.builtin {
-        core.apply_external(&entry);
-    }
+    let name = entry
+        .manifest
+        .as_ref()
+        .or_else(|| store.iter().find(|m| m.id == entry.id))
+        .map_or_else(|| entry.id.clone(), |m| m.display_name(&lang));
     core.bus.publish(crate::bus::Event::Log {
         kind: "system".into(),
         message: format!(
-            "Plugin {} installé{}",
-            manifest.display_name(&lang),
-            if official { "" } else { " (dépôt externe)" }
+            "Plugin {name} installé{}",
+            if entry.official {
+                ""
+            } else {
+                " (dépôt externe)"
+            }
         ),
         entity_id: None,
         actor: None,
     });
     Ok(Json(installed_view(core, &entry, &store, &lang)))
+}
+
+fn install_builtin(core: &Core, id: &str) -> Result<Installed, String> {
+    let entry = core.edit_plugins(|s| {
+        if s.has(id) {
+            return Err("déjà installé".into());
+        }
+        let p = crate::plugin_care::builtin(id);
+        s.installed.insert(id.into(), p.clone());
+        Ok(p)
+    })?;
+    enable_builtin(core, id, true);
+    core.apply_discovery();
+    Ok(entry)
+}
+
+/// Met un plugin à jour maintenant.
+pub async fn upgrade(
+    State(app): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let core = app.core().clone();
+    // À part : une page fermée au milieu ne doit pas laisser le plugin entre deux versions.
+    let c = core.clone();
+    let p = tokio::spawn(async move { c.update_external(&id).await })
+        .await
+        .map_err(|e| bad_request(e.to_string()))?
+        .map_err(bad_request)?;
+    let store = core.plugins.store(None).await;
+    Ok(Json(installed_view(&core, &p, &store, &lang(&headers))))
+}
+
+#[derive(Deserialize)]
+pub struct PluginOptions {
+    auto_update: bool,
+}
+
+pub async fn put_settings(
+    State(app): State<AppState>,
+    Json(input): Json<PluginOptions>,
+) -> ApiResult<impl IntoResponse> {
+    app.core()
+        .edit_plugins(|s| {
+            s.auto_update = input.auto_update;
+            Ok(())
+        })
+        .map_err(bad_request)?;
+    Ok(Json(json!({ "auto_update": input.auto_update })))
+}
+
+#[derive(Deserialize)]
+pub struct PageQuery {
+    /// Les blocs que le plugin ajoute à la fiche de cet appareil.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+/// La page d'un plugin : des blocs, que l'interface dessine.
+pub async fn page(
+    State(app): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let body = json!({ "method": "page", "device": q.device, "lang": lang(&headers) });
+    let mut page = plugin_host::request(app.core(), &id, body, Duration::from_secs(25))
+        .await
+        .map_err(bad_request)?;
+    plugin_host::draw_qr(&mut page);
+    Ok(Json(page))
+}
+
+#[derive(Deserialize)]
+pub struct PageAction {
+    action: String,
+    #[serde(default)]
+    params: Map<String, Value>,
+    #[serde(default)]
+    device: Option<String>,
+}
+
+/// Un bouton ou un formulaire de cette page. Certains prennent du temps (appairage).
+pub async fn action(
+    State(app): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<PageAction>,
+) -> ApiResult<impl IntoResponse> {
+    let body = json!({
+        "method": "action", "action": input.action, "params": input.params,
+        "device": input.device, "lang": lang(&headers),
+    });
+    let r = plugin_host::request(app.core(), &id, body, Duration::from_secs(200))
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(r))
 }
 
 /// Allume ou éteint une connexion intégrée (comme son interrupteur dans Connexions).
@@ -317,54 +367,48 @@ fn enable_builtin(core: &Core, id: &str, on: bool) {
                 }
             }
         }
-        "tuya" => {
-            use crate::integrations::tuya_account;
-            let linked = core.tuya_account.phase() != tuya_account::Phase::None;
-            let _ = core.edit_tuya(|t| {
-                if !on || linked || !t.devices.is_empty() {
-                    t.enabled = on;
-                }
-                Ok(())
-            });
-            core.apply_tuya_settings();
-        }
-        "matter" => {
-            use crate::integrations::matter;
-            let mut m: matter::MatterSettings =
-                core.settings.get(matter::SETTINGS_KEY).unwrap_or_default();
-            if !on || !m.url.trim().is_empty() {
-                m.enabled = on;
-                let _ = core.settings.set(matter::SETTINGS_KEY, &m);
-                core.apply_matter_settings();
-            }
-        }
         _ => {}
     }
+}
+
+#[derive(Deserialize)]
+pub struct RemoveQuery {
+    /// Vrai : avec ses appareils, ses clés et ses réglages. Sinon, ils reviendront avec lui.
+    #[serde(default)]
+    erase: bool,
 }
 
 pub async fn uninstall(
     State(app): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<RemoveQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let core = app.core();
-    let mut s = core.plugin_settings();
-    let p = s.installed.remove(&id).ok_or_else(|| not_found(&id))?;
-    if id == "mqtt_discovery" && s.installed.values().any(|p| !p.builtin) {
-        return Err(bad_request(
-            "des plugins externes s'en servent : désinstallez-les d'abord",
-        ));
+    let core = app.core().clone();
+    let p = core
+        .plugin_settings()
+        .installed
+        .remove(&id)
+        .ok_or_else(|| not_found(&id))?;
+    if !p.builtin {
+        let i = id.clone();
+        tokio::spawn(async move { core.uninstall_external(&i, q.erase).await })
+            .await
+            .map_err(|e| bad_request(e.to_string()))?
+            .map_err(bad_request)?;
+        return Ok(Json(json!({ "removed": id, "erased": q.erase })));
     }
-    core.settings
-        .set(plugins::SETTINGS_KEY, &s)
-        .map_err(bad_request)?;
-    if p.builtin {
-        enable_builtin(core, &id, false);
-    } else {
-        core.plugins.stop(&id);
-        core.plugins.remove_files(&id);
-    }
+    core.edit_plugins(|s| {
+        let needed = |p: &Installed| p.manifest.as_ref().is_some_and(|m| !m.native());
+        if id == "mqtt_discovery" && s.installed.values().any(needed) {
+            return Err("des plugins externes s'en servent : désinstallez-les d'abord".to_string());
+        }
+        s.installed.remove(&id);
+        Ok(())
+    })
+    .map_err(bad_request)?;
+    enable_builtin(&core, &id, false);
     core.apply_discovery();
-    Ok(Json(json!({ "removed": id })))
+    Ok(Json(json!({ "removed": id, "erased": false })))
 }
 
 #[derive(Deserialize)]
@@ -383,39 +427,37 @@ pub async fn update(
 ) -> ApiResult<impl IntoResponse> {
     let core = app.core();
     let lang = lang(&headers);
-    let mut s = core.plugin_settings();
-    let p = s.installed.get_mut(&id).ok_or_else(|| not_found(&id))?;
-    if let Some(new) = input.settings {
-        let defs = p
-            .manifest
-            .as_ref()
-            .map(|m| m.settings.clone())
-            .unwrap_or_default();
-        // Un mot de passe laissé masqué (« •••••• ») garde l'ancien.
-        let mut merged = new.clone();
-        for d in defs.iter().filter(|d| d.kind == "password") {
-            if merged.get(&d.key).and_then(Value::as_str) == Some("••••••")
-                && let Some(old) = p.settings.get(&d.key)
-            {
-                merged.insert(d.key.clone(), old.clone());
-            }
-        }
-        p.settings = plugins::clean_settings(&defs, &merged).map_err(bad_request)?;
+    if !core.plugin_settings().has(&id) {
+        return Err(not_found(&id));
     }
-    if let Some(on) = input.enabled {
-        if on && !p.builtin {
+    let p = core
+        .edit_plugins(|s| {
+            let p = s.installed.get_mut(&id).ok_or("plugin inconnu")?;
             let defs = p
                 .manifest
                 .as_ref()
                 .map(|m| m.settings.clone())
                 .unwrap_or_default();
-            plugins::clean_settings(&defs, &p.settings).map_err(bad_request)?;
-        }
-        p.enabled = on;
-    }
-    let p = p.clone();
-    core.settings
-        .set(plugins::SETTINGS_KEY, &s)
+            if let Some(new) = &input.settings {
+                // Un mot de passe laissé masqué (« •••••• ») garde l'ancien.
+                let mut merged = new.clone();
+                for d in defs.iter().filter(|d| d.kind == "password") {
+                    if merged.get(&d.key).and_then(Value::as_str) == Some("••••••")
+                        && let Some(old) = p.settings.get(&d.key)
+                    {
+                        merged.insert(d.key.clone(), old.clone());
+                    }
+                }
+                p.settings = plugins::clean_settings(&defs, &merged)?;
+            }
+            if let Some(on) = input.enabled {
+                if on && !p.builtin {
+                    plugins::clean_settings(&defs, &p.settings)?;
+                }
+                p.enabled = on;
+            }
+            Ok(p.clone())
+        })
         .map_err(bad_request)?;
     if p.builtin {
         if input.enabled.is_some() {

@@ -24,7 +24,6 @@ use crate::accounts::{Role, User};
 use crate::api_accounts as acc;
 use crate::api_boards as boards;
 use crate::api_controls as ctl;
-use crate::api_devices as dev;
 use crate::api_plugins as plug;
 use crate::api_presence as pres;
 use crate::api_security as sec;
@@ -232,6 +231,10 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route("/plugins/preview", post(plug::preview))
         .route("/plugins/install", post(plug::install))
         .route("/plugins/{id}", put(plug::update).delete(plug::uninstall))
+        .route("/plugins/settings", put(plug::put_settings))
+        .route("/plugins/{id}/update", post(plug::upgrade))
+        .route("/plugins/{id}/page", get(plug::page))
+        .route("/plugins/{id}/action", post(plug::action))
         .route("/plugins/{id}/restart", post(plug::restart))
         .route("/plugins/{id}/log", get(plug::log))
         .route("/broker", get(zb::get_broker).put(zb::put_broker))
@@ -273,21 +276,6 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route("/presence/config", put(pres::put_presence))
         .route("/presence/scan", post(pres::scan))
         .route("/remote", get(pres::remote))
-        .route("/tuya", get(dev::get_tuya).put(dev::put_tuya))
-        .route("/tuya/import", post(dev::import_tuya))
-        .route("/tuya/scan", post(dev::scan_tuya))
-        .route("/tuya/devices/{id}/diagnostic", get(dev::tuya_diagnostic))
-        .route("/tuya/devices/{id}/profile", post(dev::tuya_profile))
-        .route(
-            "/tuya/cloud",
-            get(dev::tuya_cloud_status).delete(dev::tuya_cloud_disconnect),
-        )
-        .route("/tuya/cloud/sync", post(dev::tuya_cloud_sync))
-        .route("/tuya/cloud/qr", post(dev::tuya_qr))
-        .route("/tuya/cloud/poll", post(dev::tuya_qr_poll))
-        .route("/matter", get(dev::get_matter).put(dev::put_matter))
-        .route("/matter/commission", post(dev::commission))
-        .route("/matter/remove", post(dev::remove_node))
         .route("/update", get(more::get_update))
         .route("/update/check", post(more::check_update))
         .route("/update/settings", put(more::put_update_settings))

@@ -32,20 +32,6 @@ pub async fn resolve(host: &str) -> String {
     }
 }
 
-/// `ws://heim-matter.local:5580/ws` → la même adresse avec l'IP à la place du nom `.local`.
-pub async fn resolve_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let name = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
-    if !is_local_name(name) {
-        return url.to_string();
-    }
-    let ip = resolve(name).await;
-    format!("{scheme}://{}", rest.replacen(name, &ip, 1))
-}
-
 /// Cherche un nom `.local` sur le réseau. Deux essais, puis rien.
 pub async fn lookup(host: &str, wait: Duration) -> Option<Ipv4Addr> {
     let name = host.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -149,15 +135,6 @@ mod tests {
         assert!(!is_local_name("192.168.1.10"));
         assert!(!is_local_name("example.com"));
         assert!(!is_local_name(".local"));
-    }
-
-    #[tokio::test]
-    async fn urls_without_local_names_are_untouched() {
-        assert_eq!(
-            resolve_url("ws://192.168.1.5:5580/ws").await,
-            "ws://192.168.1.5:5580/ws"
-        );
-        assert_eq!(resolve_url("pas une adresse").await, "pas une adresse");
     }
 
     #[test]

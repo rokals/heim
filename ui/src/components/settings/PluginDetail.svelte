@@ -1,9 +1,10 @@
 <script>
   import { tr, locale } from '../../lib/i18n.js';
-  // Un plugin externe : état, mémoire, réglages (formulaire tiré de son manifeste),
-  // journal, relance, désinstallation.
+  // Un plugin externe : sa page, ses réglages (formulaire tiré de son manifeste), son état,
+  // mise à jour, journal, et la zone dangereuse.
   import { onDestroy, onMount } from 'svelte';
   import Icon from '../Icon.svelte';
+  import PluginPage from './PluginPage.svelte';
   import { api, toast } from '../../lib/store.svelte.js';
 
   let { id, onremoved = null } = $props();
@@ -47,15 +48,33 @@
     toast(tr("Plugin relancé"));
   }
 
-  async function remove() {
-    if (!confirmRemove) {
-      confirmRemove = true;
+  async function upgrade() {
+    busy = true;
+    updating = true;
+    try {
+      p = await api(`/plugins/${id}/update`, { method: 'POST' });
+      toast(tr("{v} mis à jour", { v: p.name }));
+    } catch (e) {
+      toast(e.message, 'alert');
+    } finally {
+      busy = false;
+      updating = false;
+      load();
+    }
+  }
+  let updating = $state(false);
+
+  // Deux façons de partir. Celle qui efface tout se confirme.
+  let sure = $state(false);
+  async function remove(erase) {
+    if (erase && !sure) {
+      sure = true;
       return;
     }
     busy = true;
     try {
-      await api(`/plugins/${id}`, { method: 'DELETE' });
-      toast(tr("Plugin désinstallé"));
+      await api(`/plugins/${id}?erase=${erase}`, { method: 'DELETE' });
+      toast(erase ? tr("Plugin et données supprimés") : tr("Plugin supprimé : ses appareils reviendront si vous le réinstallez"));
       onremoved?.();
     } catch (e) {
       toast(e.message, 'alert');
@@ -63,13 +82,29 @@
       busy = false;
     }
   }
-  let confirmRemove = $state(false);
 
   const mo = (b) => tr("{v} Mo", { v: Math.round(b / 1048576) });
   const since = (iso) => new Date(iso).toLocaleString(locale(), { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' });
 </script>
 
 {#if p}
+  {#if p.waiting}
+    <p><strong>{tr("Installation en cours…")}</strong></p>
+    <p class="muted">{p.trouble ? tr("Pas encore : {v}. Heim réessaie tout seul.", { v: p.trouble }) : tr("Heim télécharge le plugin. Vos appareils et vos réglages sont gardés.")}</p>
+  {:else if p.native && p.enabled}
+    <PluginPage {id} />
+  {:else if !p.enabled}
+    <p class="muted">{tr("Plugin éteint : allumez-le pour voir sa page.")}</p>
+  {/if}
+
+  {#if p.update}
+    <div class="update">
+      <span><strong>{tr("Version {v} disponible", { v: p.update })}</strong><small class="muted">{tr("Installée : {v}", { v: p.version ?? '–' })}</small></span>
+      <button class="btn" onclick={upgrade} disabled={busy}>{updating ? tr("Mise à jour…") : tr("Mettre à jour")}</button>
+    </div>
+  {/if}
+
+  <h3>{tr("À propos du plugin")}</h3>
   <dl class="facts">
     <div><dt>{tr("Version")}</dt><dd>{p.version ?? '–'}</dd></div>
     <div><dt>{tr("Auteur")}</dt><dd>{p.author ?? '–'}{p.official ? '' : ` · ${tr("communauté")}`}</dd></div>
@@ -105,13 +140,25 @@
 
   <div class="actions">
     <button class="btn quiet" onclick={restart} disabled={busy || !p.enabled}><Icon name="restart" size={18} /> {tr("Relancer")}</button>
-    <button class="btn quiet danger" onclick={remove} disabled={busy}>{confirmRemove ? tr("Confirmer la désinstallation") : tr("Désinstaller")}</button>
   </div>
 
   <details open={p.run?.last_exit && !p.run?.running}>
     <summary>{tr("Journal du plugin")}</summary>
     {#if log.length}<pre>{log.join('\n')}</pre>{:else}<p class="muted">{tr("Rien pour l'instant.")}</p>{/if}
   </details>
+
+  <section class="zone">
+    <h3><Icon name="alert" size={20} /> {tr("Zone dangereuse")}</h3>
+    <div class="choice">
+      <p><strong>{tr("Supprimer le plugin, garder mes appareils")}</strong><span>{tr("Ses appareils disparaissent de Heim, mais leurs noms, pièces, clés et réglages sont mis de côté : réinstallez-le un jour, et tout revient.")}</span></p>
+      <button class="btn quiet red" onclick={() => remove(false)} disabled={busy}>{tr("Supprimer le plugin")}</button>
+    </div>
+    <div class="choice">
+      <p><strong>{tr("Tout supprimer")}</strong><span>{tr("Le plugin, ses appareils, leurs clés, ses comptes et ses réglages. Irréversible : pour le reprendre, tout sera à refaire.")}</span></p>
+      <button class="btn red full" onclick={() => remove(true)} disabled={busy}>{sure ? tr("Oui, tout supprimer pour de bon") : tr("Tout supprimer")}</button>
+      {#if sure}<button class="btn quiet" onclick={() => (sure = false)} disabled={busy}>{tr("Annuler")}</button>{/if}
+    </div>
+  </section>
 {:else}
   <p class="muted">{tr("Chargement…")}</p>
 {/if}
@@ -139,7 +186,7 @@
   }
 
   h3 {
-    margin: 20px 0 8px;
+    margin: 28px 0 8px;
     font-size: 16px;
   }
 
@@ -163,8 +210,70 @@
     margin: 16px 0;
   }
 
-  .danger {
+  .update {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 20px 0;
+    padding: 14px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--moss) 14%, var(--surface));
+  }
+
+  .update span {
+    display: grid;
+  }
+
+  .zone {
+    margin-top: 32px;
+    padding: 4px 16px 16px;
+    border: 2px solid var(--alert);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--alert) 7%, var(--surface));
+  }
+
+  .zone h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 4px;
+    font-size: 18px;
     color: var(--alert);
+  }
+
+  .choice {
+    padding: 12px 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .choice + .choice {
+    border-top: 1px solid color-mix(in srgb, var(--alert) 35%, transparent);
+    padding-bottom: 0;
+  }
+
+  .choice p {
+    flex: 1 1 100%;
+    display: grid;
+    gap: 2px;
+    margin: 0;
+  }
+
+  .choice span {
+    font-size: 14px;
+    color: var(--muted);
+  }
+
+  .red {
+    color: var(--alert);
+  }
+
+  .red.full {
+    background: var(--alert);
+    color: #fff;
   }
 
   summary {

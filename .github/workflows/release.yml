@@ -148,6 +148,9 @@ jobs:
           install -m 755 dist/heim-aarch64-linux $f/heim
           cp packaging/rootfs/* $f/
           echo "${{ github.repository }}" > $f/heim-repo
+      # Tuya, Matter… sont dans l'image : tout marche dès le premier démarrage, sans Internet.
+      - name: Plugins livrés avec Heim
+        run: python3 packaging/bundle_plugins.py aarch64-linux packaging/pi-gen/stage-heim/00-heim/files/plugins
       # Place disque : on supprime nous-mêmes les gros outils inutiles du runner. L'option
       # increase-runner-disk-size de pi-gen-action passe par apt et casse sur les runners
       # récents (« sudo failed with exit code 100 »).
