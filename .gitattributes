@@ -5,6 +5,7 @@
 *.service text eol=lf
 *.conf text eol=lf
 packaging/rootfs/heim-guard text eol=lf
+packaging/rootfs/heim-security text eol=lf
 packaging/pi-gen/** text eol=lf
 *.png binary
 *.db binary

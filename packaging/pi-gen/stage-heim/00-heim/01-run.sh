@@ -21,6 +21,9 @@ install -m 644 files/50-heim.rules "${ROOTFS_DIR}/etc/polkit-1/rules.d/50-heim.r
 install -d "${ROOTFS_DIR}/etc/NetworkManager/dnsmasq-shared.d"
 install -m 644 files/heim-captive.conf "${ROOTFS_DIR}/etc/NetworkManager/dnsmasq-shared.d/heim-captive.conf"
 
+# Correctifs de sécurité Debian installés tout seuls (unattended-upgrades, voir 00-packages).
+install -m 755 files/heim-security "${ROOTFS_DIR}/usr/local/lib/heim/heim-security"
+install -m 644 files/heim-security-updates.conf "${ROOTFS_DIR}/etc/apt/apt.conf.d/52heim-security-updates"
 install -d "${ROOTFS_DIR}/etc/systemd/journald.conf.d"
 install -m 644 files/heim-journald.conf "${ROOTFS_DIR}/etc/systemd/journald.conf.d/heim.conf"
 install -d "${ROOTFS_DIR}/etc/udev/rules.d"
@@ -33,6 +36,7 @@ systemctl enable heim.service
 systemctl enable heim-system.path
 systemctl enable NetworkManager.service
 systemctl enable avahi-daemon.service
+systemctl enable apt-daily.timer apt-daily-upgrade.timer
 # Pas de modem sur la box : ModemManager perturberait la clé Zigbee.
 systemctl mask ModemManager.service >/dev/null 2>&1 || true
 CHROOT

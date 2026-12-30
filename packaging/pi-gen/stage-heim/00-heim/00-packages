@@ -4,3 +4,4 @@ polkitd
 avahi-daemon
 iputils-ping
 iproute2
+unattended-upgrades

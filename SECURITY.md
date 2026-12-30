@@ -23,6 +23,7 @@ possible, and the fix ships in a version published through the releases.
 | System commands | `nmcli`, `ping`, `systemctl`, `hostnamectl`, `timedatectl`, `tailscale` are run with separate arguments, never through a shell. |
 | Service | `heim` system user without a shell, `NoNewPrivileges`, read-only file system except its two folders, protected kernel and cgroups, `UMask=0077`, memory limit. Polkit only allows it the network, the machine name, the time zone and shutdown/restart. |
 | Updates | Downloaded from GitHub releases over HTTPS, checked by SHA-256, with an automatic rollback if the new version doesn't start. |
+| System (Debian) | Security fixes installed automatically every day (`unattended-upgrades`, security repository only), without automatic reboot. On a machine that already had it, your settings are kept. |
 | Dependencies | `cargo audit` and `npm audit` on every push and every Monday; Dependabot proposes updates every week. |
 
 ## Good to know

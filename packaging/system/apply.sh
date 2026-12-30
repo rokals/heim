@@ -49,6 +49,12 @@ if systemctl list-unit-files ModemManager.service >/dev/null 2>&1 \
 fi
 udevadm control --reload 2>/dev/null || true
 
+# 0.30.1 : correctifs de sécurité du système (glibc, puis unattended-upgrades). Sans Internet ou
+# si apt est bloqué, le reste de la mise à jour est gardé ; repris à la version suivante.
+install -m 755 "$S/heim-security" /usr/local/lib/heim/heim-security
+/usr/local/lib/heim/heim-security "$S/heim-security-updates.conf" \
+  || echo "Correctifs de sécurité du système non installés (voir ci-dessus)" >&2
+
 # Changements propres à une version : ajoutez-les ici, protégés pour pouvoir repasser.
 # (exemple : command -v wg >/dev/null || apt-get install -y wireguard-tools)
 echo "ok"

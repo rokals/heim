@@ -23,6 +23,7 @@ donnée dès que possible, et la correction sort dans une version publiée par l
 | Commandes système | `nmcli`, `ping`, `systemctl`, `tailscale` sont lancés avec des arguments séparés, jamais par un shell. |
 | Service | Utilisateur système `heim` sans shell, `NoNewPrivileges`, système de fichiers en lecture seule sauf ses deux dossiers, noyau et cgroups protégés, `UMask=0077`, mémoire limitée. Polkit ne lui permet que le réseau, le nom de la machine, le fuseau horaire et l'arrêt/redémarrage. |
 | Mises à jour | Téléchargées depuis les releases GitHub en HTTPS, vérifiées par SHA-256, avec retour automatique à l'ancienne version si la nouvelle ne démarre pas. |
+| Système (Debian) | Correctifs de sécurité installés tout seuls chaque jour (`unattended-upgrades`, dépôt de sécurité seulement), sans redémarrage automatique. Sur une machine où il était déjà installé, vos réglages sont gardés. |
 | Bibliothèques | `cargo audit` et `npm audit` à chaque push et chaque lundi ; Dependabot propose les mises à jour chaque semaine. |
 
 ## À savoir

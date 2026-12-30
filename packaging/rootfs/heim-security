@@ -1,0 +1,34 @@
+#!/bin/sh
+# Correctifs de sécurité du système (Debian), lancé en root par install.sh et apply.sh.
+# Peut repasser autant de fois qu'on veut. Usage : heim-security <heim-security-updates.conf>
+#  1. met la glibc à jour tout de suite (CVE-2026-136270 : root par su ou sudo sans mot de passe) ;
+#  2. installe unattended-upgrades pour les correctifs suivants.
+set -eu
+SRC="$1"
+CONF=/etc/apt/apt.conf.d/52heim-security-updates
+command -v apt-get >/dev/null 2>&1 || { echo "pas de apt ici : rien à faire"; exit 0; }
+export DEBIAN_FRONTEND=noninteractive
+# --no-remove : plutôt échouer que retirer un paquet. Verrou : attend un apt déjà en cours.
+apt_get() {
+  apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+}
+
+apt_get update
+
+# Tous les paquets installés issus de la glibc, ensemble : leurs versions doivent se suivre.
+pkgs=$(dpkg-query -W -f='${db:Status-Abbrev} ${source:Package} ${binary:Package}\n' | awk '$1 == "ii" && $2 == "glibc" { print $3 }')
+if [ -n "$pkgs" ]; then
+  # shellcheck disable=SC2086
+  apt_get install --only-upgrade --no-remove $pkgs
+  echo "glibc : $(dpkg-query -W -f='${Version}\n' libc6 | head -n 1)"
+fi
+
+# Déjà installé et réglé par le propriétaire de la machine : on ne touche pas à ses choix.
+if [ ! -f "$CONF" ] && dpkg-query -W -f='${db:Status-Abbrev}' unattended-upgrades 2>/dev/null | grep -q '^ii'; then
+  echo "unattended-upgrades déjà en place : réglages gardés"
+  exit 0
+fi
+apt_get install --no-remove unattended-upgrades
+install -m 644 "$SRC" "$CONF"
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+echo "correctifs de sécurité automatiques en place"

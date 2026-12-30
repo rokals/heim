@@ -53,7 +53,7 @@ install -d -o heim -g heim -m 700 /var/lib/heim
 install -d /usr/local/lib/heim /etc/polkit-1/rules.d /etc/NetworkManager/dnsmasq-shared.d
 systemctl stop heim.service 2>/dev/null || true
 install -m 755 -o heim -g heim "$TMP/$ASSET" /opt/heim/heim
-for f in heim.service heim-guard 50-heim.rules heim-captive.conf zigbee2mqtt.service heim-system heim-system.service heim-system.path heim-journald.conf; do
+for f in heim.service heim-guard 50-heim.rules heim-captive.conf zigbee2mqtt.service heim-system heim-system.service heim-system.path heim-journald.conf heim-security heim-security-updates.conf; do
   curl -fsSL -o "$TMP/$f" "$RAW/$f"
 done
 install -m 755 "$TMP/heim-guard" /usr/local/lib/heim/heim-guard
@@ -101,6 +101,10 @@ if [ "${HEIM_ZIGBEE:-0}" = "1" ]; then
   systemctl enable zigbee2mqtt.service >/dev/null 2>&1
   echo "  Zigbee2MQTT est installé : branchez la clé USB, puis Réglages › Connexions › Zigbee."
 fi
+echo "• Correctifs de sécurité du système"
+install -m 755 "$TMP/heim-security" /usr/local/lib/heim/heim-security
+/usr/local/lib/heim/heim-security "$TMP/heim-security-updates.conf" >"$TMP/security.log" 2>&1 \
+  || { tail -n 3 "$TMP/security.log" >&2; echo "  Pas installés : lancez « sudo apt update && sudo apt full-upgrade »." >&2; }
 systemctl daemon-reload
 systemctl enable heim-system.path >/dev/null 2>&1
 systemctl enable --now heim.service
