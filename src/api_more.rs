@@ -516,7 +516,7 @@ pub async fn install_update(State(app): State<AppState>) -> ApiResult<impl IntoR
         .install(core.store.clone())
         .await
         .map_err(bad_request)?;
-    update::restart_soon(core.store.clone());
+    update::restart_soon(core.clone());
     Ok(Json(json!({ "installed": version, "restarting": true })))
 }
 
@@ -526,7 +526,7 @@ pub async fn restart(State(app): State<AppState>) -> ApiResult<impl IntoResponse
             "Heim ne tourne pas comme service : il ne redémarrerait pas tout seul",
         ));
     }
-    update::restart_soon(app.core().store.clone());
+    update::restart_soon(app.core().clone());
     Ok(Json(json!({ "restarting": true })))
 }
 

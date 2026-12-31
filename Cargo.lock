@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "heim"
-version = "0.30.1"
+version = "0.30.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -719,6 +719,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf",
  "libc",
+ "minijinja",
+ "minijinja-contrib",
  "p256",
  "pbkdf2",
  "qrcode",
@@ -1128,6 +1130,24 @@ name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
+
+[[package]]
+name = "minijinja"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "minijinja-contrib"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64b62a39daf92d02b89f7888ab57f08d15d22dab862e5c95353253f91e9344f0"
+dependencies = [
+ "minijinja",
+]
 
 [[package]]
 name = "mio"

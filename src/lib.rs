@@ -469,6 +469,17 @@ impl Core {
         });
     }
 
+    /// Écrit tout avant un arrêt : états, historique, messages retenus du broker.
+    pub async fn flush(&self) {
+        let core = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            core.store.flush_blocking();
+            history::shutdown(&core.history);
+            core.broker.flush();
+        })
+        .await;
+    }
+
     /// Réglages du broker changés depuis l'interface.
     pub async fn apply_broker_settings(&self) -> Result<(), String> {
         let wanted: broker::BrokerSettings =
@@ -1025,14 +1036,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
 
     tracing::info!("arrêt : écriture des derniers états");
-    let store = core.store.clone();
-    let history = core.history.clone();
-    tokio::task::spawn_blocking(move || {
-        store.flush_blocking();
-        history::shutdown(&history);
-    })
-    .await
-    .ok();
+    core.flush().await;
     Ok(())
 }
 

@@ -676,9 +676,33 @@ fn parse_online(payload: &[u8]) -> Option<bool> {
     }
 }
 
+/// Au-delà, un appareil qui n'a pas confirmé un ordre est interrogé.
+const ASK_AFTER: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(5)];
+/// Messages gardés pour des appareils pas encore annoncés.
+const MAX_EARLY: usize = 500;
+
+/// Ce qu'il faut demander (`{base}/{nom}/get`) pour relire l'état de ces lampes et prises.
+/// Un appareil à plusieurs voies a un état par voie : `state_l1`, `state_l2`…
+pub fn state_question<'a>(kinds: impl Iterator<Item = &'a Kind>) -> Option<String> {
+    let keys: Map<String, Value> = kinds
+        .filter_map(|k| match k {
+            Kind::Light { state, .. } | Kind::Switch { state, .. } => {
+                Some((state.clone(), json!("")))
+            }
+            _ => None,
+        })
+        .collect();
+    (!keys.is_empty()).then(|| Value::Object(keys).to_string())
+}
+
 struct Bridge {
     cfg: Config,
     client: AsyncClient,
+    connected: bool,
+    /// Reçus avant la liste des appareils (le broker rend les messages retenus dans son ordre) :
+    /// nom → disponibilité, nom → dernier état.
+    early_online: HashMap<String, bool>,
+    early_state: HashMap<String, Vec<u8>>,
     registry: RegistryHandle,
     devices: HashMap<String, Device>,
     /// entity_id -> (nom de l'appareil, index du mapping)
@@ -687,6 +711,12 @@ struct Bridge {
     /// Version majeure de Zigbee2MQTT : le message d'appairage a changé en 2.0.
     major_version: Option<u32>,
     controls: crate::devices::Controls,
+}
+
+fn ask(client: &AsyncClient, topic: &str, question: String) {
+    if let Err(e) = client.try_publish(topic, QoS::AtMostOnce, false, question.into_bytes()) {
+        tracing::debug!("zigbee2mqtt : demande d'état impossible : {e}");
+    }
 }
 
 /// Message pour ouvrir ou fermer l'appairage, selon la version de Zigbee2MQTT.
@@ -745,6 +775,9 @@ pub async fn run(
     let mut bridge = Bridge {
         cfg,
         client,
+        connected: false,
+        early_online: HashMap::new(),
+        early_state: HashMap::new(),
         registry,
         devices: HashMap::new(),
         by_entity: HashMap::new(),
@@ -752,7 +785,6 @@ pub async fn run(
         major_version: None,
         controls,
     };
-    let mut connected = false;
     // Broker joint mais aucun signe de Zigbee2MQTT : on le dit au bout de quelques secondes.
     let mut waiting_bridge: Option<tokio::time::Instant> = None;
     // On prévient une fois clairement, puis on réessaie sans inonder le terminal.
@@ -768,7 +800,7 @@ pub async fn run(
         tokio::select! {
             ev = eventloop.poll() => match ev {
                 Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
-                    connected = true;
+                    bridge.connected = true;
                     warned = false;
                     backoff = Duration::from_secs(1);
                     let topic = format!("{}/#", bridge.cfg.base_topic);
@@ -810,11 +842,19 @@ pub async fn run(
                             None => {}
                         }
                     }
+                    // Zigbee2MQTT vient de (re)démarrer ou de se reconnecter : les questions posées
+                    // avant lui sont perdues. (Retenu, le message date d'avant.)
+                    if !p.retain
+                        && p.topic == format!("{}/bridge/state", bridge.cfg.base_topic)
+                        && parse_online(&p.payload) == Some(true)
+                    {
+                        bridge.ask_all();
+                    }
                     bridge.on_publish(&p.topic, &p.payload).await
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    if connected {
+                    if bridge.connected {
                         tracing::warn!("zigbee2mqtt : connexion perdue ({e}), reconnexion automatique");
                         bus.integration_status(INTEGRATION, IntegrationState::Disconnected, Some(e.to_string()));
                         bridge.mark_all(false).await;
@@ -831,9 +871,9 @@ pub async fn run(
                         tracing::debug!("zigbee2mqtt : broker injoignable ({e}), nouvel essai dans {backoff:?}");
                         bus.integration_status(INTEGRATION, IntegrationState::Disconnected, Some(e.to_string()));
                     }
-                    connected = false;
+                    bridge.connected = false;
                     tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(15));
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
                 }
             },
             _ = tokio::time::sleep_until(waiting_bridge.unwrap_or_else(tokio::time::Instant::now)), if waiting_bridge.is_some() => {
@@ -862,7 +902,13 @@ pub async fn run(
                 Ok(Event::DeviceAction { integration, device_id, action, force }) if integration == INTEGRATION => {
                     bridge.device_action(&device_id, &action, force);
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Ok(_) => {}
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!("zigbee2mqtt : {n} évènements manqués, commandes en attente renvoyées");
+                    for (id, target) in bridge.registry.waiting(INTEGRATION).await {
+                        bridge.send_command(&id, &target).await;
+                    }
+                }
                 Err(RecvError::Closed) => return Ok(()),
             },
         }
@@ -941,7 +987,11 @@ impl Bridge {
             // Messages internes ou nos propres commandes.
         } else if let Some(name) = rest.strip_suffix("/availability") {
             if let Some(online) = parse_online(payload) {
-                self.mark_device(name, online).await;
+                if self.devices.contains_key(name) {
+                    self.mark_device(name, online).await;
+                } else if self.early_online.len() < MAX_EARLY {
+                    self.early_online.insert(name.into(), online);
+                }
             }
         } else if let Some(device) = self.devices.get(rest) {
             let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(payload) else {
@@ -987,6 +1037,8 @@ impl Bridge {
                     None => self.registry.seen(id, technical.clone()).await,
                 }
             }
+        } else if self.early_state.len() < MAX_EARLY || self.early_state.contains_key(rest) {
+            self.early_state.insert(rest.into(), payload.to_vec());
         }
     }
 
@@ -1040,24 +1092,72 @@ impl Bridge {
                         .await;
                 }
             }
-            // Demande l'état actuel des lumières et prises (les capteurs sur pile ne répondent pas).
-            if device
-                .mappings
-                .iter()
-                .any(|m| matches!(m.kind, Kind::Light { .. } | Kind::Switch { .. }))
-            {
-                let topic = format!("{}/{}/get", self.cfg.base_topic, device.friendly_name);
-                if let Err(e) = self.client.try_publish(
-                    topic,
-                    QoS::AtMostOnce,
-                    false,
-                    br#"{"state":""}"#.to_vec(),
-                ) {
-                    tracing::debug!("zigbee2mqtt : demande d'état impossible : {e}");
-                }
-            }
+            self.ask_state(&device);
             self.devices.insert(device.friendly_name.clone(), device);
         }
+        // Ce qui était arrivé trop tôt : l'état d'abord, la disponibilité a le dernier mot.
+        let names: Vec<String> = self.devices.keys().cloned().collect();
+        for name in names {
+            if let Some(payload) = self.early_state.remove(&name) {
+                let topic = format!("{}/{name}", self.cfg.base_topic);
+                Box::pin(self.on_publish(&topic, &payload)).await;
+            }
+            if let Some(online) = self.early_online.remove(&name) {
+                self.mark_device(&name, online).await;
+            }
+        }
+    }
+
+    /// Demande l'état actuel des lumières et prises (les capteurs sur pile ne répondent pas).
+    fn ask_state(&self, device: &Device) {
+        let q = state_question(device.mappings.iter().map(|m| &m.kind));
+        if let Some(q) = q.filter(|_| self.connected) {
+            ask(&self.client, &self.get_topic(&device.friendly_name), q);
+        }
+    }
+
+    fn ask_all(&self) {
+        self.devices.values().for_each(|d| self.ask_state(d));
+    }
+
+    fn get_topic(&self, name: &str) -> String {
+        format!("{}/{name}/get", self.cfg.base_topic)
+    }
+
+    /// Un ordre vient de partir. Si l'appareil ne l'a pas confirmé peu après, sa réponse s'est
+    /// peut-être perdue : on lui demande où il en est, plutôt que de laisser un bouton faux.
+    fn check_later(&self, mappings: &[Mapping], name: &str) {
+        let watched: Vec<(EntityId, Kind)> = mappings
+            .iter()
+            .filter(|m| matches!(m.kind, Kind::Light { .. } | Kind::Switch { .. }))
+            .map(|m| (m.meta.entity_id.clone(), m.kind.clone()))
+            .collect();
+        if watched.is_empty() {
+            return;
+        }
+        let (registry, client) = (self.registry.clone(), self.client.clone());
+        let topic = self.get_topic(name);
+        tokio::spawn(async move {
+            for wait in ASK_AFTER {
+                tokio::time::sleep(wait).await;
+                let mut silent = Vec::new();
+                for (id, kind) in &watched {
+                    // Un ordre plus récent a sa propre vérification.
+                    let old = |d: crate::model::Desired| {
+                        (chrono::Utc::now() - d.since).num_milliseconds() + 500
+                            >= wait.as_millis() as i64
+                    };
+                    let e = registry.get(id).await;
+                    if e.and_then(|e| e.desired).is_some_and(old) {
+                        silent.push(kind);
+                    }
+                }
+                match state_question(silent.into_iter()) {
+                    Some(q) => ask(&client, &topic, q),
+                    None => return,
+                }
+            }
+        });
     }
 
     fn by_ieee(&self, ieee: &str) -> Option<&Device> {
@@ -1072,6 +1172,10 @@ impl Bridge {
             tracing::warn!("zigbee2mqtt : appareil {ieee} inconnu");
             return;
         };
+        if !self.connected {
+            tracing::warn!("zigbee2mqtt : broker absent, réglage abandonné");
+            return;
+        }
         let payload = Value::Object(crate::devices::nest(values));
         let topic = format!("{}/{}/set", self.cfg.base_topic, device.friendly_name);
         if let Err(e) = self.client.try_publish(
@@ -1081,7 +1185,9 @@ impl Bridge {
             payload.to_string().into_bytes(),
         ) {
             tracing::warn!("zigbee2mqtt : réglage non envoyé : {e}");
+            return;
         }
+        self.check_later(&device.mappings, &device.friendly_name);
     }
 
     /// Actions sur l'appareil lui-même : retirer du réseau, chercher une mise à jour.
@@ -1159,6 +1265,11 @@ impl Bridge {
         let Some(payload) = command_payload(&mapping.kind, target) else {
             return;
         };
+        if !self.connected {
+            // Gardée, elle partirait au retour du broker, bien après l'appui.
+            tracing::warn!("zigbee2mqtt : {entity_id} : broker absent, commande abandonnée");
+            return;
+        }
         let topic = format!("{}/{}/set", self.cfg.base_topic, name);
         if let Err(e) = self.client.try_publish(
             topic,
@@ -1169,6 +1280,7 @@ impl Bridge {
             tracing::warn!("zigbee2mqtt : commande {entity_id} non envoyée : {e}");
             return;
         }
+        self.check_later(std::slice::from_ref(mapping), name);
         // Les sirènes « warning » ne disent jamais si elles sonnent : on note l'état demandé.
         if matches!(mapping.kind, Kind::Siren { alarm: None, .. }) {
             self.registry

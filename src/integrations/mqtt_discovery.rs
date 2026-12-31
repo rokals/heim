@@ -5,6 +5,7 @@
 //! les entités (lumières, prises, capteurs, détecteurs), suit leurs états et envoie les
 //! commandes sur les sujets indiqués. Seule une partie du format est prise en charge : ce qui
 //! sert aux appareils de la maison (on/off, luminosité, mesures, détecteurs, disponibilité).
+//! Le bouton montre l'état donné par l'appareil ; s'il n'en donne pas, ce qu'on lui a demandé.
 //!
 //! Les annonces de Zigbee2MQTT sont ignorées : Heim lit déjà Zigbee2MQTT directement.
 
@@ -30,6 +31,7 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("avty_t", "availability_topic"),
     ("avty_tpl", "availability_template"),
     ("bri_cmd_t", "brightness_command_topic"),
+    ("bri_cmd_tpl", "brightness_command_template"),
     ("bri_scl", "brightness_scale"),
     ("bri_stat_t", "brightness_state_topic"),
     ("bri_val_tpl", "brightness_value_template"),
@@ -42,6 +44,8 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("name", "name"),
     ("o", "origin"),
     ("obj_id", "object_id"),
+    ("on_cmd_type", "on_command_type"),
+    ("opt", "optimistic"),
     ("pl_avail", "payload_available"),
     ("pl_not_avail", "payload_not_available"),
     ("pl_off", "payload_off"),
@@ -105,6 +109,13 @@ pub fn expand(raw: &Map<String, Value>) -> Map<String, Value> {
                     .map(|(k, v)| (long(k, DEVICE_ABBREVIATIONS), v.clone()))
                     .collect(),
             ),
+            ("availability", Value::Object(_)) => {
+                let one = Map::from_iter([
+                    ("~".to_string(), raw.get("~").cloned().unwrap_or_default()),
+                    ("availability".to_string(), json!([v])),
+                ]);
+                expand(&one).remove("availability").unwrap_or_default()
+            }
             ("availability", Value::Array(list)) => Value::Array(
                 list.iter()
                     .map(|a| match a {
@@ -129,9 +140,79 @@ pub fn expand(raw: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// Les gabarits des appareils : le chemin court pour les plus simples, sinon un vrai moteur Jinja,
+/// avec les filtres de Home Assistant. `None` : le message ne dit rien pour cette entité.
+pub fn render(template: &str, payload: &str) -> Option<Value> {
+    if let Some(v) = simple(template, payload) {
+        return Some(v);
+    }
+    let mut ctx = Map::new();
+    ctx.insert("value".into(), json!(payload));
+    if let Ok(v) = serde_json::from_str::<Value>(payload) {
+        ctx.insert("value_json".into(), v);
+    }
+    let out = jinja(template, ctx)?;
+    let out = out.trim();
+    (!out.is_empty() && !out.eq_ignore_ascii_case("none")).then(|| json!(out))
+}
+
+fn jinja(template: &str, ctx: Map<String, Value>) -> Option<String> {
+    use minijinja::{Environment, Error, ErrorKind, Value as J};
+    static ENV: std::sync::LazyLock<Environment<'static>> = std::sync::LazyLock::new(|| {
+        // Le nombre, sinon la valeur par défaut, sinon rien (le message est ignoré).
+        fn number(v: &J, default: Option<J>, whole: bool) -> Result<J, Error> {
+            let n = match v.as_str() {
+                Some(s) => s.trim().parse::<f64>().ok(),
+                None => bool::try_from(v.clone())
+                    .map(|b| f64::from(u8::from(b)))
+                    .or_else(|_| f64::try_from(v.clone()))
+                    .ok(),
+            };
+            match (n.filter(|n| n.is_finite()), default) {
+                (Some(n), _) if whole => Ok(J::from(n.trunc() as i64)),
+                (Some(n), _) => Ok(J::from(n)),
+                (None, Some(d)) => Ok(d),
+                (None, None) => Err(Error::new(ErrorKind::InvalidOperation, "pas un nombre")),
+            }
+        }
+        let mut env = Environment::new();
+        env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+        // N'importe quel appareil du réseau peut envoyer un gabarit : il ne bloque jamais Heim.
+        env.set_fuel(Some(20_000));
+        env.add_filter("float", |v: J, d: Option<J>| number(&v, d, false));
+        env.add_filter("int", |v: J, d: Option<J>| number(&v, d, true));
+        env.add_filter("is_defined", |v: J| {
+            if v.is_undefined() {
+                return Err(Error::new(ErrorKind::UndefinedError, "absent"));
+            }
+            Ok(v)
+        });
+        env.add_filter("iif", |v: J, yes: Option<J>, no: Option<J>| {
+            if v.is_true() {
+                yes.unwrap_or(J::from(true))
+            } else {
+                no.unwrap_or(J::from(false))
+            }
+        });
+        env.add_filter("from_json", |v: String| {
+            serde_json::from_str::<Value>(&v)
+                .map(|v| J::from(minijinja::value::Serde(v)))
+                .map_err(|e| Error::new(ErrorKind::InvalidOperation, e.to_string()))
+        });
+        env
+    });
+    match ENV.render_str(template, minijinja::value::Serde(ctx)) {
+        Ok(out) => Some(out),
+        Err(e) => {
+            tracing::debug!("découverte MQTT : gabarit {template} : {e}");
+            None
+        }
+    }
+}
+
 /// Un petit bout des gabarits Jinja de Home Assistant : `{{ value }}`, `{{ value_json.a.b }}`,
 /// `{{ value_json['A']['B'] }}`, avec `| float`, `| int`, `| round(n)`. Le reste : `None`.
-pub fn render(template: &str, payload: &str) -> Option<Value> {
+fn simple(template: &str, payload: &str) -> Option<Value> {
     let t = template.trim();
     let inner = t.strip_prefix("{{")?.strip_suffix("}}")?.trim();
     let mut parts = inner.split('|').map(str::trim);
@@ -200,6 +281,53 @@ fn text(v: &Value) -> String {
     }
 }
 
+/// L'état annoncé par ce texte. Les mots de l'appareil d'abord, tels quels, puis sans regarder
+/// les majuscules (`True` / `true`), puis les mots courants.
+fn on_off(v: &str, on: &str, off: &str) -> Option<bool> {
+    let v = v.trim();
+    if v == on || v == off {
+        return Some(v == on);
+    }
+    let same = |x: &str| v.eq_ignore_ascii_case(x);
+    if same(on) || same(off) {
+        return Some(same(on));
+    }
+    if ["on", "true", "1"].into_iter().any(same) {
+        Some(true)
+    } else if ["off", "false", "0"].into_iter().any(same) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Ce qui allume une lampe dont la luminosité a son propre sujet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OnCommand {
+    /// La luminosité, puis « allume » (par défaut).
+    Last,
+    /// « Allume », puis la luminosité.
+    First,
+    /// La luminosité seule allume.
+    Brightness,
+}
+
+/// Une disponibilité à suivre.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Availability {
+    pub topic: String,
+    pub on: String,
+    pub off: String,
+    pub template: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AvailabilityMode {
+    Latest,
+    All,
+    Any,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Light {
@@ -207,6 +335,7 @@ pub enum Kind {
         payload_on: String,
         payload_off: String,
         brightness: Option<(Option<String>, u64)>,
+        on_command: OnCommand,
     },
     Switch {
         payload_on: String,
@@ -230,7 +359,14 @@ pub struct Item {
     pub value_template: Option<String>,
     pub brightness_state_topic: Option<String>,
     pub brightness_value_template: Option<String>,
-    pub availability: Vec<(String, String, String)>,
+    pub availability: Vec<Availability>,
+    pub availability_mode: AvailabilityMode,
+    /// L'appareil ne dit pas son état : on retient ce qu'on lui a demandé.
+    pub assumed: bool,
+    /// Commandes à laisser sur le broker (l'appareil les lit à son réveil).
+    pub retain: bool,
+    pub command_template: Option<String>,
+    pub brightness_command_template: Option<String>,
     pub meta: EntityMeta,
 }
 
@@ -277,6 +413,11 @@ pub fn parse_config(component: &str, object: &str, raw: &Map<String, Value>) -> 
                     payload_on: s("payload_on").unwrap_or_else(|| "ON".into()),
                     payload_off: s("payload_off").unwrap_or_else(|| "OFF".into()),
                     brightness,
+                    on_command: match s("on_command_type").as_deref() {
+                        Some("first") => OnCommand::First,
+                        Some("brightness") => OnCommand::Brightness,
+                        _ => OnCommand::Last,
+                    },
                 },
             )
         }
@@ -355,24 +496,35 @@ pub fn parse_config(component: &str, object: &str, raw: &Map<String, Value>) -> 
     let mut availability = Vec::new();
     let on = s("payload_available").unwrap_or_else(|| "online".into());
     let off = s("payload_not_available").unwrap_or_else(|| "offline".into());
-    if let Some(t) = s("availability_topic") {
-        availability.push((t, on.clone(), off.clone()));
+    if let Some(topic) = s("availability_topic") {
+        availability.push(Availability {
+            topic,
+            on: on.clone(),
+            off: off.clone(),
+            template: s("availability_template"),
+        });
     }
-    if let Some(Value::Array(list)) = c.get("availability") {
-        for a in list {
-            if let Some(t) = a.get("topic").map(text) {
-                let on = a
-                    .get("payload_available")
-                    .map(text)
-                    .unwrap_or_else(|| on.clone());
-                let off = a
-                    .get("payload_not_available")
-                    .map(text)
-                    .unwrap_or_else(|| off.clone());
-                availability.push((t, on, off));
-            }
+    let list = match c.get("availability") {
+        Some(Value::Array(list)) => list.clone(),
+        Some(one @ Value::Object(_)) => vec![one.clone()],
+        _ => Vec::new(),
+    };
+    for a in &list {
+        let word = |k: &str, d: &str| a.get(k).map(text).unwrap_or_else(|| d.into());
+        if let Some(topic) = a.get("topic").map(text) {
+            availability.push(Availability {
+                topic,
+                on: word("payload_available", &on),
+                off: word("payload_not_available", &off),
+                template: a.get("value_template").map(text),
+            });
         }
     }
+    let yes = |k: &str| {
+        c.get(k)
+            .map(text)
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    };
     Some(Item {
         meta: EntityMeta {
             entity_id: entity_id.clone(),
@@ -398,13 +550,27 @@ pub fn parse_config(component: &str, object: &str, raw: &Map<String, Value>) -> 
         brightness_state_topic: s("brightness_state_topic"),
         brightness_value_template: s("brightness_value_template"),
         availability,
+        availability_mode: match s("availability_mode").as_deref() {
+            Some("all") => AvailabilityMode::All,
+            Some("any") => AvailabilityMode::Any,
+            _ => AvailabilityMode::Latest,
+        },
+        assumed: s("command_topic").is_some() && (s("state_topic").is_none() || yes("optimistic")),
+        retain: yes("retain"),
+        command_template: s("command_template"),
+        brightness_command_template: s("brightness_command_template"),
     })
 }
 
 /// Un message reçu sur le sujet d'état → (valeur, attributs).
 pub fn state_of(item: &Item, payload: &str) -> Option<(Value, Attributes)> {
     let value = match &item.value_template {
-        Some(t) => render(t, payload).unwrap_or_else(|| Value::String(payload.to_string())),
+        Some(t) => match render(t, payload) {
+            Some(v) => v,
+            // Un message qui parle d'autre chose (l'autre relais, un autre capteur) : rien ne change.
+            None if payload.trim_start().starts_with(['{', '[']) => return None,
+            None => Value::String(payload.to_string()),
+        },
         None => Value::String(payload.to_string()),
     };
     let mut attrs = Attributes::new();
@@ -428,42 +594,20 @@ pub fn state_of(item: &Item, payload: &str) -> Option<(Value, Attributes)> {
             payload_off,
             ..
         } => {
-            let v = text(&value);
-            let on = if v == *payload_on || v.eq_ignore_ascii_case("on") {
-                true
-            } else if v == *payload_off || v.eq_ignore_ascii_case("off") {
-                false
-            } else {
-                return None;
-            };
+            let on = on_off(&text(&value), payload_on, payload_off)?;
             Some((json!(if on { "on" } else { "off" }), attrs))
         }
         Kind::Switch {
-            state_on,
-            state_off,
+            state_on: on,
+            state_off: off,
             ..
-        } => {
-            let v = text(&value);
-            if v == *state_on || v.eq_ignore_ascii_case("on") {
-                Some((json!("on"), attrs))
-            } else if v == *state_off || v.eq_ignore_ascii_case("off") {
-                Some((json!("off"), attrs))
-            } else {
-                None
-            }
         }
-        Kind::Binary {
-            payload_on,
-            payload_off,
+        | Kind::Binary {
+            payload_on: on,
+            payload_off: off,
         } => {
-            let v = text(&value);
-            if v == *payload_on || v == "true" {
-                Some((json!("on"), attrs))
-            } else if v == *payload_off || v == "false" {
-                Some((json!("off"), attrs))
-            } else {
-                None
-            }
+            let on = on_off(&text(&value), on, off)?;
+            Some((json!(if on { "on" } else { "off" }), attrs))
         }
         Kind::Sensor => {
             let v = match value {
@@ -509,40 +653,75 @@ pub fn commands(item: &Item, target: &Target) -> Vec<(String, String)> {
             payload_on,
             payload_off,
             brightness,
+            on_command,
             ..
         } => {
-            let mut out = Vec::new();
-            match (target.on, target.brightness, brightness) {
-                (true, Some(b), Some((Some(bt), scale))) => {
-                    out.push((bt.clone(), ((u64::from(b) * scale + 127) / 255).to_string()));
-                }
-                (true, _, _) => out.push((topic, payload_on.clone())),
-                (false, _, _) => out.push((topic, payload_off.clone())),
+            let order = |v: &str| {
+                let filled = item
+                    .command_template
+                    .as_ref()
+                    .and_then(|t| filled(t, json!(v)));
+                (topic.clone(), filled.unwrap_or_else(|| v.to_string()))
+            };
+            if !target.on {
+                return vec![order(payload_off)];
             }
-            out
+            let level = match (target.brightness, brightness) {
+                (Some(b), Some((Some(bt), scale))) => {
+                    let b = (u64::from(b) * scale + 127) / 255;
+                    let t = item.brightness_command_template.as_ref();
+                    let v = t.and_then(|t| filled(t, json!(b)));
+                    Some((bt.clone(), v.unwrap_or_else(|| b.to_string())))
+                }
+                _ => None,
+            };
+            match (level, on_command) {
+                (Some(level), OnCommand::Last) => vec![level, order(payload_on)],
+                (Some(level), OnCommand::First) => vec![order(payload_on), level],
+                (Some(level), OnCommand::Brightness) => vec![level],
+                (None, _) => vec![order(payload_on)],
+            }
         }
         Kind::Switch {
             payload_on,
             payload_off,
             ..
-        } => vec![(
-            topic,
-            if target.on {
-                payload_on.clone()
-            } else {
-                payload_off.clone()
-            },
-        )],
+        } => {
+            let v = if target.on { payload_on } else { payload_off };
+            let t = item.command_template.as_ref();
+            let v = t.and_then(|t| filled(t, json!(v))).unwrap_or(v.clone());
+            vec![(topic, v)]
+        }
         _ => Vec::new(),
     }
+}
+
+/// Une commande mise en forme par l'appareil (`{"etat": "{{ value }}"}`).
+fn filled(template: &str, value: Value) -> Option<String> {
+    jinja(template, Map::from_iter([("value".to_string(), value)]))
+}
+
+/// Une commande vide lit l'état sans rien changer : seulement pour Tasmota (`cmnd/…/POWER`).
+fn question(item: &Item) -> Option<String> {
+    let t = item.command_topic.as_ref()?;
+    let parts: Vec<&str> = t.split('/').collect();
+    let power = parts.last().is_some_and(|l| l.starts_with("POWER"));
+    (power && parts.contains(&"cmnd")).then(|| t.clone())
 }
 
 struct Discovery {
     registry: RegistryHandle,
     client: AsyncClient,
+    connected: bool,
+    /// Par sujet d'annonce.
     items: HashMap<String, Item>,
+    /// Entité → l'annonce qui la décrit : la dernière reçue (un appareil renommé ou reflashé
+    /// laisse parfois l'ancienne sur le broker).
+    by_entity: HashMap<String, String>,
     /// Sujet → entités qui l'écoutent (état, luminosité, disponibilité).
     by_topic: HashMap<String, Vec<(String, Listen)>>,
+    /// (entité, sujet) → ce que ce sujet dit de sa disponibilité.
+    online: HashMap<(String, String), bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -553,6 +732,10 @@ enum Listen {
 }
 
 impl Discovery {
+    fn item(&self, entity_id: &str) -> Option<&Item> {
+        self.items.get(self.by_entity.get(entity_id)?)
+    }
+
     async fn on_config(&mut self, topic: &str, payload: &[u8]) {
         // homeassistant/<type>/[<nœud>/]<objet>/config
         let parts: Vec<&str> = topic.split('/').collect();
@@ -563,8 +746,10 @@ impl Discovery {
         let object = parts[parts.len() - 2];
         let key = topic.to_string();
         if payload.is_empty() {
-            // Annonce effacée : l'appareil est retiré.
-            if let Some(item) = self.items.remove(&key) {
+            // Annonce effacée : l'appareil est retiré, sauf si une autre annonce le décrit.
+            if let Some(item) = self.items.remove(&key)
+                && self.by_entity.get(&item.entity_id) == Some(&key)
+            {
                 self.forget(&item.entity_id);
                 self.registry.remove(&item.entity_id).await;
             }
@@ -577,34 +762,57 @@ impl Discovery {
         let Some(item) = parse_config(component, object, &raw) else {
             return;
         };
-        if let Some(old) = self.items.remove(&key) {
+        if let Some(old) = self.items.remove(&key)
+            && self.by_entity.get(&old.entity_id) == Some(&key)
+        {
             self.forget(&old.entity_id);
         }
+        self.forget(&item.entity_id);
         self.registry.upsert(item.meta.clone()).await;
-        let mut subscribe = Vec::new();
-        let mut listen =
-            |t: &Option<String>, what: Listen, by: &mut HashMap<String, Vec<(String, Listen)>>| {
-                if let Some(t) = t {
-                    by.entry(t.clone())
-                        .or_default()
-                        .push((item.entity_id.clone(), what));
-                    subscribe.push(t.clone());
-                }
-            };
-        listen(&item.state_topic, Listen::State, &mut self.by_topic);
-        listen(
-            &item.brightness_state_topic,
-            Listen::Brightness,
-            &mut self.by_topic,
-        );
-        for (t, _, _) in &item.availability {
-            listen(&Some(t.clone()), Listen::Availability, &mut self.by_topic);
-        }
-        for t in subscribe {
+        let topics = [
+            (item.state_topic.as_ref(), Listen::State),
+            (item.brightness_state_topic.as_ref(), Listen::Brightness),
+        ];
+        let listened = topics
+            .into_iter()
+            .filter_map(|(t, what)| Some((t?, what)))
+            .chain(
+                item.availability
+                    .iter()
+                    .map(|a| (&a.topic, Listen::Availability)),
+            );
+        for (t, what) in listened {
+            self.by_topic
+                .entry(t.clone())
+                .or_default()
+                .push((item.entity_id.clone(), what));
             let _ = self.client.try_subscribe(t, QoS::AtMostOnce);
         }
         tracing::info!("découverte MQTT : {} ({})", item.meta.name, item.entity_id);
+        // Sans disponibilité ni état, rien ne dira jamais que l'appareil est là.
+        if item.assumed && item.availability.is_empty() {
+            self.registry.set_available(&item.entity_id, true).await;
+        }
+        if item.availability.is_empty() {
+            self.ask(&item);
+        }
+        self.by_entity.insert(item.entity_id.clone(), key.clone());
         self.items.insert(key, item);
+    }
+
+    /// Demande son état à l'appareil, s'il sait répondre.
+    fn ask(&self, item: &Item) {
+        if self.connected
+            && let Some(t) = question(item)
+        {
+            let _ = self.client.try_publish(&t, QoS::AtMostOnce, false, "");
+            // Tasmota se dit là juste avant d'écouter : la première question peut se perdre.
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = client.try_publish(t, QoS::AtMostOnce, false, "");
+            });
+        }
     }
 
     fn forget(&mut self, entity_id: &str) {
@@ -612,31 +820,51 @@ impl Discovery {
             list.retain(|(e, _)| e != entity_id);
         }
         self.by_topic.retain(|_, l| !l.is_empty());
+        self.online.retain(|(e, _), _| e != entity_id);
+        self.by_entity.remove(entity_id);
     }
 
-    async fn on_message(&mut self, topic: &str, payload: &[u8]) {
+    /// Ce que ses sujets de disponibilité disent de l'appareil. `None` : rien encore.
+    fn is_online(&self, item: &Item) -> Option<bool> {
+        let said: Vec<Option<bool>> = item
+            .availability
+            .iter()
+            .map(|a| {
+                let key = (item.entity_id.clone(), a.topic.clone());
+                self.online.get(&key).copied()
+            })
+            .collect();
+        match item.availability_mode {
+            AvailabilityMode::Any if said.contains(&Some(true)) => Some(true),
+            AvailabilityMode::All if said.contains(&Some(false)) => Some(false),
+            AvailabilityMode::All if said.contains(&None) => None,
+            _ => said.into_iter().flatten().next(),
+        }
+    }
+
+    /// `retained` : un message gardé par le broker, qui ne prouve pas que l'appareil est là.
+    async fn on_message(&mut self, topic: &str, payload: &[u8], retained: bool) {
         let Some(listeners) = self.by_topic.get(topic).cloned() else {
             return;
         };
         let text = String::from_utf8_lossy(payload).to_string();
         for (entity_id, what) in listeners {
-            let Some(item) = self
-                .items
-                .values()
-                .find(|i| i.entity_id == entity_id)
-                .cloned()
-            else {
+            let Some(item) = self.item(&entity_id).cloned() else {
                 continue;
             };
+            let here = !retained || self.is_online(&item) != Some(false);
             match what {
                 Listen::State => {
                     if let Some((v, attrs)) = state_of(&item, &text) {
-                        self.registry.report(&entity_id, v, attrs, true).await;
+                        self.registry.report(&entity_id, v, attrs, here).await;
                     }
                 }
                 Listen::Brightness => {
                     let raw = match &item.brightness_value_template {
-                        Some(t) => render(t, &text).and_then(|v| v.as_f64()),
+                        Some(t) => render(t, &text).and_then(|v| match v {
+                            Value::String(s) => s.trim().parse().ok(),
+                            other => other.as_f64(),
+                        }),
                         None => text.trim().parse::<f64>().ok(),
                     };
                     if let (
@@ -652,23 +880,40 @@ impl Discovery {
                             "brightness".into(),
                             json!(scaled(b.max(0.0) as u64, *scale)),
                         );
-                        let value = self
-                            .registry
-                            .get(&entity_id)
-                            .await
-                            .and_then(|e| e.state)
-                            .map(|s| s.value)
-                            .unwrap_or(json!(if b > 0.0 { "on" } else { "off" }));
-                        self.registry.report(&entity_id, value, attrs, true).await;
+                        if item.state_topic.is_none() {
+                            // Seule la luminosité dit si la lampe est allumée.
+                            let v = json!(if b > 0.0 { "on" } else { "off" });
+                            self.registry.report(&entity_id, v, attrs, here).await;
+                        } else {
+                            self.registry.attributes(&entity_id, attrs, here).await;
+                        }
                     }
                 }
                 Listen::Availability => {
-                    for (t, on, off) in &item.availability {
-                        if t == topic {
-                            if text == *on {
-                                self.registry.set_available(&entity_id, true).await;
-                            } else if text == *off {
-                                self.registry.set_available(&entity_id, false).await;
+                    for a in item.availability.iter().filter(|a| a.topic == topic) {
+                        let v = match &a.template {
+                            Some(t) => render(t, &text).map(|v| self::text(&v)),
+                            None => Some(text.trim().to_string()),
+                        };
+                        let Some(v) = v else { continue };
+                        let on = if v.eq_ignore_ascii_case(&a.on) {
+                            true
+                        } else if v.eq_ignore_ascii_case(&a.off) {
+                            false
+                        } else {
+                            continue;
+                        };
+                        let key = (entity_id.clone(), topic.to_string());
+                        if item.availability_mode == AvailabilityMode::Latest {
+                            // Le dernier qui a parlé a raison.
+                            self.online.retain(|(e, _), _| *e != entity_id);
+                        }
+                        let before = self.online.insert(key, on);
+                        if let Some(online) = self.is_online(&item) {
+                            self.registry.set_available(&entity_id, online).await;
+                            // De retour : son état a pu changer entre-temps.
+                            if online && before != Some(true) {
+                                self.ask(&item);
                             }
                         }
                     }
@@ -677,18 +922,58 @@ impl Discovery {
         }
     }
 
-    fn command(&self, entity_id: &str, target: &Target) {
-        let Some(item) = self.items.values().find(|i| i.entity_id == entity_id) else {
+    async fn command(&self, entity_id: &str, target: &Target) {
+        let Some(item) = self.item(entity_id) else {
             tracing::warn!("découverte MQTT : {entity_id} inconnue");
             return;
         };
-        for (topic, payload) in commands(item, target) {
+        if !self.connected {
+            // Gardée, elle partirait au retour du broker, bien après l'appui.
+            tracing::warn!("découverte MQTT : {entity_id} : broker absent, commande abandonnée");
+            return;
+        }
+        let mut target = target.clone();
+        if let Kind::Light {
+            on_command: OnCommand::Brightness,
+            brightness: Some(_),
+            ..
+        } = &item.kind
+            && target.on
+            && target.brightness.is_none()
+        {
+            // Seule la luminosité l'allume : la dernière connue, sinon à fond.
+            let last = self.registry.get(entity_id).await.and_then(|e| e.state);
+            let last = last.and_then(|s| s.brightness()).filter(|b| *b > 0);
+            target.brightness = Some(last.unwrap_or(255));
+        }
+        for (topic, payload) in commands(item, &target) {
             if let Err(e) =
                 self.client
-                    .try_publish(topic, QoS::AtLeastOnce, false, payload.into_bytes())
+                    .try_publish(topic, QoS::AtLeastOnce, item.retain, payload.into_bytes())
             {
                 tracing::warn!("découverte MQTT : commande {entity_id} non envoyée : {e}");
+                return;
             }
+        }
+        // Une réponse perdue ne doit pas laisser un bouton faux.
+        if let Some(t) = question(item) {
+            let (registry, client) = (self.registry.clone(), self.client.clone());
+            let id = entity_id.to_string();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if registry.get(&id).await.is_some_and(|e| e.desired.is_some()) {
+                    let _ = client.try_publish(t, QoS::AtMostOnce, false, "");
+                }
+            });
+        }
+        if item.assumed {
+            let mut attrs = Attributes::new();
+            if let (true, Some(b)) = (target.on, target.brightness) {
+                attrs.insert("brightness".into(), json!(b));
+            }
+            let here = self.is_online(item) != Some(false);
+            let v = json!(if target.on { "on" } else { "off" });
+            self.registry.report(entity_id, v, attrs, here).await;
         }
     }
 }
@@ -708,46 +993,58 @@ pub async fn run(env: MqttEnv, registry: RegistryHandle, bus: Bus) -> anyhow::Re
     let mut d = Discovery {
         registry,
         client,
+        connected: false,
         items: HashMap::new(),
+        by_entity: HashMap::new(),
         by_topic: HashMap::new(),
+        online: HashMap::new(),
     };
     let mut rx = bus.subscribe();
-    let mut connected = false;
     loop {
         tokio::select! {
             ev = eventloop.poll() => match ev {
                 Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
-                    connected = true;
+                    d.connected = true;
                     d.client.try_subscribe(format!("{PREFIX}/+/+/config"), QoS::AtMostOnce)?;
                     d.client.try_subscribe(format!("{PREFIX}/+/+/+/config"), QoS::AtMostOnce)?;
-                    // Après une reconnexion, les sujets d'état aussi.
+                    // Après une reconnexion, les sujets d'état aussi. Les disponibilités ont pu
+                    // changer : tout est redit par le broker.
+                    d.online.clear();
                     for t in d.by_topic.keys() {
                         let _ = d.client.try_subscribe(t.clone(), QoS::AtMostOnce);
                     }
+                    // Le signal que les appareils attendent pour redire leur annonce et leur état.
+                    let _ = d.client.try_publish(format!("{PREFIX}/status"), QoS::AtMostOnce, false, "online");
                     bus.integration_status(INTEGRATION, IntegrationState::Connected, None);
                 }
                 Ok(MqttEvent::Incoming(Packet::Publish(p))) => {
                     if p.topic.starts_with(PREFIX) && p.topic.ends_with("/config") {
                         d.on_config(&p.topic, &p.payload).await;
                     } else {
-                        d.on_message(&p.topic, &p.payload).await;
+                        d.on_message(&p.topic, &p.payload, p.retain).await;
                     }
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    if connected {
+                    if d.connected {
                         tracing::warn!("découverte MQTT : connexion perdue ({e})");
                     }
-                    connected = false;
+                    d.connected = false;
                     bus.integration_status(INTEGRATION, IntegrationState::Disconnected, Some(e.to_string()));
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             },
             ev = rx.recv() => match ev {
                 Ok(Event::CommandRequested { integration, entity_id, target, .. }) if integration == INTEGRATION => {
-                    d.command(&entity_id, &target);
+                    d.command(&entity_id, &target).await;
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Ok(_) => {}
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!("découverte MQTT : {n} évènements manqués, commandes en attente renvoyées");
+                    for (id, target) in d.registry.waiting(INTEGRATION).await {
+                        d.command(&id, &target).await;
+                    }
+                }
                 Err(RecvError::Closed) => return Ok(()),
             },
         }
@@ -777,7 +1074,7 @@ mod tests {
             item.command_topic.as_deref(),
             Some("tasmota_ABC/cmnd/POWER")
         );
-        assert_eq!(item.availability[0].0, "tasmota_ABC/tele/LWT");
+        assert_eq!(item.availability[0].topic, "tasmota_ABC/tele/LWT");
         assert_eq!(item.meta.device_id.as_deref(), Some("mqtt:abc"));
         assert_eq!(item.meta.name, "Prise salon");
         assert_eq!(state_of(&item, r#"{"POWER":"ON"}"#).unwrap().0, json!("on"));

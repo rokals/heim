@@ -70,7 +70,7 @@ enum Msg {
     Upsert(EntityMeta),
     Report {
         entity_id: EntityId,
-        value: Value,
+        value: Option<Value>,
         attributes: Attributes,
         available: bool,
     },
@@ -135,11 +135,34 @@ impl RegistryHandle {
             .tx
             .send(Msg::Report {
                 entity_id: entity_id.into(),
-                value,
+                value: Some(value),
                 attributes,
                 available,
             })
             .await;
+    }
+
+    /// Une partie de l'état seulement (la luminosité) : allumé ou éteint ne change pas.
+    pub async fn attributes(&self, entity_id: &str, attributes: Attributes, available: bool) {
+        let _ = self
+            .tx
+            .send(Msg::Report {
+                entity_id: entity_id.into(),
+                value: None,
+                attributes,
+                available,
+            })
+            .await;
+    }
+
+    /// Les commandes de cette intégration que l'appareil n'a pas encore confirmées.
+    pub async fn waiting(&self, integration: &str) -> Vec<(EntityId, Target)> {
+        self.snapshot()
+            .await
+            .into_iter()
+            .filter(|e| e.meta.integration == integration)
+            .filter_map(|e| Some((e.meta.entity_id, e.desired?.target)))
+            .collect()
     }
 
     /// L'appareil a parlé sans donner de nouvelle valeur pour cette entité : on note qu'il est
@@ -351,7 +374,7 @@ impl Registry {
                 value,
                 attributes,
                 available,
-            } => self.report(entity_id, Some(value), attributes, available, true),
+            } => self.report(entity_id, value, attributes, available, true),
             Msg::Availability {
                 entity_id,
                 available,

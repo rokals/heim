@@ -154,6 +154,8 @@ async fn tasmota_device_through_discovery() {
     for _ in 0..50 {
         if let Ok(Some((t, p))) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await
             && t == "tasmota_ABC/cmnd/POWER"
+            // Vide : Heim demande l'état, sans rien changer.
+            && !p.is_empty()
         {
             got = Some(p);
             break;

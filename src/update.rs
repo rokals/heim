@@ -531,10 +531,10 @@ pub fn spawn_reboot_after_update(
 }
 
 /// Arrête Heim proprement : systemd le relance aussitôt.
-pub fn restart_soon(store: crate::store::StoreHandle) {
+pub fn restart_soon(core: crate::Core) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let _ = tokio::task::spawn_blocking(move || store.flush_blocking()).await;
+        core.flush().await;
         tracing::warn!("redémarrage de Heim");
         std::process::exit(0);
     });

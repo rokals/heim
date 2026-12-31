@@ -241,14 +241,7 @@ async fn power(app: AppState, caller: Caller, what: Power) -> ApiResult<impl Int
     };
     log(&app, "system", word.into(), &caller);
     // Tout écrire avant que la machine ne s'arrête.
-    let core = app.core();
-    let (store, history) = (core.store.clone(), core.history.clone());
-    tokio::task::spawn_blocking(move || {
-        store.flush_blocking();
-        history.flush();
-    })
-    .await
-    .ok();
+    app.core().flush().await;
     system::power(what).await.map_err(bad_request)?;
     Ok(Json(json!({ key: true })))
 }

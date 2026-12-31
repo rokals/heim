@@ -149,6 +149,10 @@ pub fn spawn(registry: RegistryHandle, bus: &Bus, settings: Arc<Settings>) {
                         .into_iter()
                         .filter_map(|e| e.state.map(|s| (e.meta.entity_id, s)))
                         .collect();
+                    // Les groupes ont manqué des changements : on les remet d'accord.
+                    for g in groups.values() {
+                        publish(&registry, g, &states).await;
+                    }
                 }
                 Err(RecvError::Closed) => break,
             }

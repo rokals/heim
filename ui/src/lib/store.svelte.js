@@ -1,5 +1,6 @@
 import { tr, currentLang, hasStoredLang, setLang } from './i18n.js';
 import { roomNames } from './house.js';
+import { alreadyThere, explicit, mergeStates, repeatable } from './live.js';
 
 // État partagé de l'interface : la liste des entités tenue à jour par le WebSocket,
 // plus quelques utilitaires pour appeler l'API.
@@ -9,6 +10,8 @@ const KEY_DEVICE = 'heim_device';
 const KEY_DEVICE_NAME = 'heim_device_name';
 const KEY_BOARD = 'heim_board';
 const PENDING_MS = 15_000;
+/** Heim accuse réception d'un ordre tout de suite : au-delà, la connexion est morte. */
+const ACK_MS = 2500;
 
 function storage(key, value) {
   try {
@@ -225,6 +228,15 @@ export function setToken(value) {
 let ws;
 let retry = 1000;
 let retryTimer;
+let attempt = 0;
+
+// Le fil des nouvelles : entité → numéro du dernier changement reçu en direct.
+let seq = 0;
+let touched = {};
+// Ordres envoyés, pas encore reçus par Heim : entité → { action, extra, timer }.
+const unacked = {};
+// Ordres partis dans le vide, à renvoyer dès la connexion revenue : entité → { action, extra, timer }.
+const lost = {};
 
 /** Premier démarrage : faut-il l'assistant ? (route publique) */
 export async function loadSetup() {
@@ -238,10 +250,21 @@ export async function loadSetup() {
   }
 }
 
-export async function connect() {
+/**
+ * `again` : on était connecté il y a un instant. On rouvre tout de suite, sans requête d'abord :
+ * après une veille, le navigateur réutilise des connexions mortes et attend pour rien.
+ */
+export async function connect({ again = false } = {}) {
   clearTimeout(retryTimer);
-  if (home.setup === null && !home.loaded) await loadSetup();
-  if (!(await loadMe())) {
+  const mine = ++attempt;
+  let ok = again && home.loaded;
+  if (!ok) {
+    if (home.setup === null && !home.loaded) await loadSetup();
+    ok = await loadMe();
+    // Une tentative plus récente est en route : elle seule compte.
+    if (mine !== attempt) return;
+  }
+  if (!ok) {
     // Box injoignable (Wi-Fi qui tarde, box qui redémarre) : on réessaie, sans fin.
     // Refus d'accès : l'écran de connexion prend la main, pas de nouvel essai.
     if (home.unreachable && !home.needLogin && !home.needToken) {
@@ -250,18 +273,21 @@ export async function connect() {
     }
     return;
   }
-  if (ws) {
-    ws.onclose = null;
-    ws.close();
-  }
+  drop();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const query = token ? '?token=' + encodeURIComponent(token) : '';
   ws = new WebSocket(`${proto}://${location.host}/api/ws${query}`);
+  lastMessage = Date.now();
   ws.onopen = () => {
     retry = 1000;
     lastMessage = Date.now();
     home.connected = true;
     ws.send(JSON.stringify({ type: 'hello', target_id: deviceId(), name: deviceLabel(), kind: deviceKind(), lang: currentLang() }));
+    for (const [id, o] of Object.entries(lost)) {
+      clearTimeout(o.timer);
+      delete lost[id];
+      send(id, o.action, o.extra);
+    }
     refreshIntegrations();
     loadBoards();
     loadScreen();
@@ -294,19 +320,35 @@ export async function connect() {
   };
 }
 
+/** Lâche la connexion en cours. Ce qu'elle dirait encore ne compte plus. */
+function drop() {
+  if (!ws) return;
+  ws.onopen = ws.onclose = ws.onmessage = null;
+  ws.close();
+  ws = null;
+}
+
+/** La connexion ne répond plus : on en ouvre une autre sans attendre. */
+function reconnect() {
+  drop();
+  home.connected = false;
+  retry = 1000;
+  connect({ again: true });
+}
+
 // Un Pi débranché ne ferme pas proprement la connexion : sans nouvelles depuis 25 s malgré
 // un ping toutes les 10 s, on la considère perdue.
 let lastMessage = Date.now();
 setInterval(() => {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!ws || ws.readyState > WebSocket.OPEN) return;
   if (Date.now() - lastMessage > 25_000) {
-    ws.onclose = null;
-    ws.close();
+    drop();
     home.connected = false;
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, 1000);
     return;
   }
+  if (ws.readyState !== WebSocket.OPEN) return;
   try {
     ws.send(JSON.stringify({ type: 'ping' }));
   } catch {
@@ -321,22 +363,36 @@ function clearPending(id) {
 function handle(ev) {
   switch (ev.type) {
     case 'snapshot':
+      seq++;
+      for (const e of ev.entities) {
+        touched[e.entity_id] = seq;
+        // La réponse à un ordre est peut-être arrivée pendant la coupure.
+        if (e.state?.last_updated !== home.entities[e.entity_id]?.state?.last_updated) clearPending(e.entity_id);
+      }
       home.entities = Object.fromEntries(ev.entities.map((e) => [e.entity_id, e]));
       home.loaded = true;
       break;
     case 'entity_updated':
+      touched[ev.entity.entity_id] = ++seq;
       home.entities[ev.entity.entity_id] = ev.entity;
       break;
     case 'entity_removed':
+      touched[ev.entity_id] = ++seq;
       delete home.entities[ev.entity_id];
       break;
     case 'state_changed': {
       const e = home.entities[ev.entity_id];
+      touched[ev.entity_id] = ++seq;
       if (e) e.state = ev.new;
       clearPending(ev.entity_id);
       if (ev.entity_id.startsWith('automation.') && isMember()) loadAutomationsSoon();
       break;
     }
+    case 'ack':
+      acked(ev.entity_id);
+      // Rien ne changera : pas de « Extinction… » pendant 15 s pour une lampe déjà éteinte.
+      if (alreadyThere(home.entities[ev.entity_id]?.state, ev.target)) clearPending(ev.entity_id);
+      break;
     case 'command_timeout': {
       // Un groupe ou une scène : un seul message pour tous les appareils muets.
       silent.push(home.entities[ev.entity_id]?.name || ev.entity_id);
@@ -411,7 +467,10 @@ function handle(ev) {
       if (!ev.ok && ev.detail) toast(tr("Automatisme : {detail}", { detail: ev.detail }), 'alert');
       break;
     case 'error':
-      if (ev.entity_id) clearPending(ev.entity_id);
+      if (ev.entity_id) {
+        acked(ev.entity_id);
+        clearPending(ev.entity_id);
+      }
       toast(ev.error, 'alert');
       break;
   }
@@ -431,14 +490,50 @@ export function command(entityId, action, extra = {}) {
   setTimeout(() => {
     if (home.pending[entityId] && Date.now() - home.pending[entityId] >= PENDING_MS) clearPending(entityId);
   }, PENDING_MS);
-  if (ws?.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'command', entity_id: entityId, action, ...extra }));
-  } else {
-    api(`/entities/${entityId}/command`, { method: 'POST', body: { action, ...extra } }).catch((e) => {
+  action = explicit(entityId, action, home.entities[entityId]?.state);
+  acked(entityId);
+  if (lost[entityId]) clearTimeout(lost[entityId].timer);
+  delete lost[entityId];
+  if (ws?.readyState === WebSocket.OPEN) send(entityId, action, extra);
+  else post(entityId, action, extra);
+}
+
+function send(entityId, action, extra) {
+  ws.send(JSON.stringify({ type: 'command', entity_id: entityId, action, ...extra }));
+  unacked[entityId] = setTimeout(() => {
+    // Parti dans le vide (téléphone qui sort de veille, Wi-Fi changé) : on reprend une vraie
+    // connexion, et on renvoie l'ordre s'il est sans risque.
+    delete unacked[entityId];
+    const timer = setTimeout(() => {
+      // Trop tard : un ordre ne part jamais longtemps après l'appui.
+      delete lost[entityId];
+      clearPending(entityId);
+      toast(tr("Heim ne répond pas"), 'alert');
+    }, 8000);
+    if (repeatable(entityId, action)) lost[entityId] = { action, extra, timer };
+    else {
+      clearTimeout(timer);
+      clearPending(entityId);
+      toast(tr("Heim ne répond pas"), 'alert');
+    }
+    reconnect();
+  }, ACK_MS);
+}
+
+function acked(entityId) {
+  clearTimeout(unacked[entityId]);
+  delete unacked[entityId];
+}
+
+function post(entityId, action, extra) {
+  api(`/entities/${entityId}/command`, { method: 'POST', body: { action, ...extra } })
+    .then((r) => {
+      if (alreadyThere(home.entities[entityId]?.state, r?.target ?? r)) clearPending(entityId);
+    })
+    .catch((e) => {
       clearPending(entityId);
       toast(e.message, 'alert');
     });
-  }
 }
 
 /**
@@ -646,12 +741,8 @@ export async function loadAutomations() {
  */
 export async function refreshEntities() {
   try {
-    const list = await api('/entities');
-    for (const e of list) {
-      const current = home.entities[e.entity_id];
-      if (current && e.state) current.state = { ...current.state, ...e.state };
-      else if (!current) home.entities[e.entity_id] = e;
-    }
+    const since = seq;
+    mergeStates(home.entities, await api('/entities'), touched, since);
   } catch {
     /* réessai au prochain tour */
   }
@@ -661,17 +752,28 @@ setInterval(() => {
   home.now = Date.now();
 }, 500);
 
-// Téléphone déverrouillé, appli revenue au premier plan : on se reconnecte tout de suite
-// au lieu d'attendre la prochaine tentative.
+// Téléphone déverrouillé, appli revenue au premier plan, Wi-Fi retrouvé. La connexion d'avant la
+// veille a souvent l'air ouverte alors qu'elle est morte : les boutons montreraient l'état d'avant.
 if (typeof document !== 'undefined') {
+  let probe;
   const now = () => {
-    if (!home.connected && !home.needLogin && !home.needToken) {
-      retry = 1000;
-      connect();
+    if (home.needLogin || home.needToken) return;
+    if (!home.connected || ws?.readyState !== WebSocket.OPEN) return reconnect();
+    const asked = Date.now();
+    try {
+      ws.send(JSON.stringify({ type: 'ping' }));
+    } catch {
+      return reconnect();
     }
+    clearTimeout(probe);
+    probe = setTimeout(() => {
+      if (lastMessage < asked) reconnect();
+    }, 1500);
+    refreshEntities();
   };
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && now());
-  // Le Wi-Fi revient : on n'attend pas la prochaine tentative.
+  // iPhone : l'appli rouverte telle quelle.
+  addEventListener('pageshow', (e) => e.persisted && now());
   addEventListener('online', now);
 }
 
