@@ -41,7 +41,7 @@ Une clé Zigbee branchée sur la box, et c'est tout : Zigbee2MQTT et un broker M
   - *Je pars* : tout s'éteint, et l'alarme s'active si vous le voulez ;
   - qui est là, alarme, automatismes déclenchés ;
   - piles faibles, injoignables ;
-  - soleil, horloge, scènes, minuteurs.
+  - soleil, horloge, scènes, minuteurs, météo.
 
 ### Appareils et connexions
 - **Zigbee** par Zigbee2MQTT (clé Sonoff ZBDongle-E ou autre), **sur la box elle-même** :
@@ -73,6 +73,18 @@ Une clé Zigbee branchée sur la box, et c'est tout : Zigbee2MQTT et un broker M
 - **Plugins externes** depuis n'importe quel dépôt GitHub, avec leur mémoire affichée et un
   avertissement clair (développeur non certifié, performances) à lire 5 secondes. Ils tournent à
   côté de Heim, jamais dedans. En écrire un : [docs/PLUGINS.md](docs/PLUGINS.md) (en anglais).
+
+### Météo
+- **Une page toute faite** : maintenant, heure par heure, la semaine, vent, pluie, soleil, air.
+  Chaque bloc est aussi une tuile pour l'accueil.
+- **Vous choisissez d'où elle vient**, dans Réglages › Sources : prévisions
+  d'[Open-Meteo](https://open-meteo.com/) d'office (monde entier, sans compte), alertes officielles
+  du service de votre pays (Météo-France pour l'instant). Chacun est un plugin : en écrire un pour
+  un autre pays est vite fait.
+- **Vos capteurs d'abord** : liez ce que vous avez dehors, mesure par mesure. S'ils se taisent, la
+  prévision prend le relais et Heim le dit.
+- **Alertes** de fortes rafales, gel, fortes pluies, chaleur, orages et neige, avec vos seuils :
+  un bandeau, une notification, et un déclencheur pour vos automatismes.
 
 ### Scènes et automatismes
 - **Scènes** : chaque appareil réglé comme vous voulez, aperçu en direct sur les vraies lampes,

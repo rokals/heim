@@ -24,7 +24,7 @@
     ['features', tr("Fonctionnalités")],
     ['network', tr("Réseau")],
   ]);
-  const PERMS = { network: tr("le réseau de la maison"), usb: tr("les ports USB"), mqtt: tr("le broker MQTT"), bluetooth: tr("le Bluetooth") };
+  const PERMS = { network: tr("le réseau de la maison"), usb: tr("les ports USB"), mqtt: tr("le broker MQTT"), bluetooth: tr("le Bluetooth"), location: tr("la position de la maison") };
 
   async function load() {
     data = await api('/plugins').catch(() => data);

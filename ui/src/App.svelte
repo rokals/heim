@@ -20,6 +20,7 @@
   import Devices from './components/Devices.svelte';
   import Automations from './components/Automations.svelte';
   import Settings from './components/Settings.svelte';
+  import WeatherPage from './components/weather/WeatherPage.svelte';
   import LoginScreen from './components/LoginScreen.svelte';
   import SetupWizard from './components/SetupWizard.svelte';
   import CenterBell from './components/CenterBell.svelte';
@@ -35,11 +36,14 @@
     { id: 'reglages', label: tr("Réglages"), icon: 'sliders' },
   ];
 
+  // Les pages toutes faites, ouvertes par une tuile ou un raccourci : pas d'onglet à elles.
+  const PAGES = ['meteo'];
+
   // Adresse du type #reglages/connexions : l'onglet, puis la page dans l'onglet.
   const fromHash = () => {
     const [t = '', ...rest] = location.hash.slice(1).split('/');
     const sub = rest.join('/');
-    return { tab: TABS.some((x) => x.id === t) ? t : 'maison', sub };
+    return { tab: TABS.some((x) => x.id === t) || PAGES.includes(t) ? t : 'maison', sub };
   };
   let route = $state(fromHash());
 
@@ -60,7 +64,7 @@
   const shown = $derived(TABS.filter((t) => (t.id !== 'automatismes' || isMember()) && !hiddenTabs().includes(t.id)));
   // Un onglet caché à ce compte ou à cet écran : retour à l'accueil.
   $effect(() => {
-    if (home.loaded && tab !== 'maison' && !shown.some((t) => t.id === tab)) go('maison');
+    if (home.loaded && tab !== 'maison' && !PAGES.includes(tab) && !shown.some((t) => t.id === tab)) go('maison');
   });
 
   // Garder l'écran allumé (tablette murale). Le navigateur le relâche quand la page est cachée.
@@ -201,6 +205,8 @@
       <Devices />
     {:else if tab === 'automatismes'}
       <Automations page={route.sub} onnavigate={(sub) => go('automatismes', sub)} />
+    {:else if tab === 'meteo'}
+      <WeatherPage onback={() => go('maison')} onsettings={() => go('reglages', 'sources/meteo')} onlocation={() => go('reglages', 'lieu')} />
     {:else if tab === 'reglages'}
       <Settings page={route.sub} onnavigate={(sub) => go('reglages', sub)} />
     {:else}

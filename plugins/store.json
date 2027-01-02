@@ -89,6 +89,52 @@
         "fr": "Dessiné par Heim lui-même : quelques Mo, pas de navigateur.",
         "en": "Drawn by Heim itself: a few MB, no browser."
       }
+    },
+    {
+      "id": "open-meteo",
+      "name": "Open-Meteo",
+      "api": 2,
+      "preinstalled": true,
+      "category": "features",
+      "icon": "cloud",
+      "author": "Heim",
+      "description": {
+        "fr": "Prévisions météo partout dans le monde, sans compte ni clé (usage non commercial).",
+        "en": "Weather forecasts anywhere in the world, with no account or key (non-commercial use)."
+      },
+      "provides": [
+        "weather.forecast"
+      ],
+      "memory_mb": 5,
+      "permissions": [
+        "network",
+        "location"
+      ],
+      "homepage": "https://github.com/rokals/heim-plugins",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/rokals/heim-plugins/main/manifests/open-meteo.json"
+    },
+    {
+      "id": "meteo-france",
+      "name": "Météo-France",
+      "api": 2,
+      "category": "features",
+      "icon": "alert",
+      "author": "Heim",
+      "description": {
+        "fr": "La vigilance officielle de votre département : vent, orages, neige, canicule… Demande une clé gratuite.",
+        "en": "Official weather warnings for your French department: wind, storms, snow, heat… Needs a free key."
+      },
+      "provides": [
+        "weather.alerts"
+      ],
+      "memory_mb": 5,
+      "permissions": [
+        "network"
+      ],
+      "homepage": "https://github.com/rokals/heim-plugins",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/rokals/heim-plugins/main/manifests/meteo-france.json"
     }
   ]
 }

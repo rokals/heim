@@ -11,7 +11,12 @@ const BINARY_WORDS = {
   water_leak: [tr("Fuite"), tr("Au sec")],
   smoke: [tr("Fumée"), tr("Normal")],
   vibration: [tr("Vibration"), tr("Calme")],
+  weather: [tr("Annoncé"), tr("Rien d'annoncé")],
 };
+
+/** Le capteur proposé d'abord quand on choisit « La météo ». */
+export const WEATHER_SENSOR = 'binary_sensor.weather_strong_wind';
+export const isWeather = (id) => String(id ?? '').includes('.weather_');
 
 /** Les états qu'on peut attendre d'un appareil, avec leur nom en français. */
 export function stateChoices(entity) {
@@ -57,6 +62,7 @@ export const TRIGGER_TYPES = [
   { type: 'time', label: tr("À une heure précise") },
   { type: 'interval', label: tr("Régulièrement (toutes les N minutes)") },
   { type: 'sun', label: tr("Au lever ou au coucher du soleil") },
+  { type: 'weather', label: tr("La météo annonce du vent, du gel, de la pluie…") },
   { type: 'presence', label: tr("Quelqu'un arrive ou part") },
   { type: 'alarm', label: tr("L'alarme change") },
   { type: 'startup', label: tr("Au démarrage de Heim") },
@@ -72,6 +78,7 @@ export const CONDITION_TYPES = [
   { type: 'days', label: tr("Certains jours") },
   { type: 'state', label: tr("Un appareil est dans un état") },
   { type: 'numeric', label: tr("Une mesure est au-dessus ou en dessous") },
+  { type: 'weather', label: tr("La météo annonce…") },
   { type: 'presence', label: tr("Quelqu'un est à la maison (ou personne)") },
   { type: 'alarm', label: tr("L'alarme est…") },
   { type: 'triggered', label: tr("Lancé par tel « Quand »") },
@@ -206,6 +213,9 @@ export function nextTriggerId(triggers) {
 
 export function blankTrigger(type) {
   switch (type) {
+    // Un raccourci : la météo est un capteur comme un autre.
+    case 'weather':
+      return { type: 'state', entity_id: WEATHER_SENSOR, to: 'on' };
     case 'state':
       return { type, entity_id: '', to: 'on' };
     case 'numeric':
@@ -229,6 +239,8 @@ export function blankTrigger(type) {
 
 export function blankCondition(type) {
   switch (type) {
+    case 'weather':
+      return { type: 'state', entity_id: WEATHER_SENSOR, is: 'on' };
     case 'time':
       return { type, after: '22:00', before: '06:00' };
     case 'days':

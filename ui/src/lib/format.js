@@ -12,6 +12,7 @@ const BINARY = {
   vibration: [tr("Vibration"), tr("Calme")],
   tamper: [tr("Ouvert"), tr("Normal")],
   battery_low: [tr("Pile faible"), tr("Pile OK")],
+  weather: [tr("Annoncé"), tr("Rien d'annoncé")],
 };
 
 const LABEL = {
@@ -70,6 +71,8 @@ export function iconFor(entity) {
   if (entity.domain === 'switch') return 'plug';
   if (entity.domain === 'siren') return 'siren';
   if (entity.integration === 'system') return 'chip';
+  if (kind === 'weather') return 'cloud';
+  if (kind === 'wind') return 'wind';
   if (kind === 'temperature') return 'thermo';
   if (kind === 'humidity') return 'drop';
   if (kind === 'contact') return 'door';

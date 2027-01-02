@@ -72,6 +72,8 @@ export const home = $state({
   screensTick: 0,
   /** Lever et coucher du soleil (carte Soleil). */
   sun: null,
+  /** Météo : maintenant, heures, jours, alertes (null tant que pas chargée). */
+  weather: null,
   automations: [],
   lastRun: {},
   /** Alarme : { status, config, log, snapshots } (null tant que pas chargé) */
@@ -356,6 +358,7 @@ function openSocket() {
     loadScreen();
     loadLook();
     loadSun();
+    loadWeather();
     if (isMember()) loadAutomations();
     loadSecurity();
     loadCenter();
@@ -494,6 +497,7 @@ function handle(ev) {
       if (ev.key === 'dashboards') loadBoards();
       if (ev.key === 'appearance') loadLook();
       if (ev.key === 'location') loadSun();
+      if (ev.key === 'weather' || ev.key === 'location') loadWeather();
       if (ev.key === 'accounts') {
         loadMe();
         loadBoards();
@@ -718,6 +722,14 @@ export async function saveMyLook(look) {
     await api('/appearance/me', { method: 'PUT', body: look });
   } catch (e) {
     toast(e.message, 'alert');
+  }
+}
+
+export async function loadWeather() {
+  try {
+    home.weather = await quick('/weather');
+  } catch {
+    /* la dernière connue reste affichée */
   }
 }
 

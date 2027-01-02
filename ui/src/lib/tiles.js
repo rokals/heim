@@ -98,6 +98,7 @@ export function valueText(card, entity) {
     if (kind === 'water_leak') return on ? tr("Fuite !") : tr("Sec");
     if (kind === 'smoke') return on ? tr("Fumée !") : tr("Rien");
     if (kind === 'occupancy' || kind === 'presence') return on ? tr("Présence") : tr("Personne");
+    if (kind === 'weather') return on ? tr("Annoncé") : tr("Rien d'annoncé");
     return on ? tr("Actif") : tr("Inactif");
   }
   if (d === 'person') return v === 'home' ? tr("À la maison") : tr("Absent");
@@ -251,6 +252,8 @@ export function defaultIcon(entity) {
   if (kind === 'smoke') return 'flame';
   if (kind === 'battery') return 'battery';
   if (kind === 'power') return 'power';
+  if (kind === 'weather') return 'cloud';
+  if (kind === 'wind') return 'wind';
   return 'sensor';
 }
 

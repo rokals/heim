@@ -20,6 +20,7 @@ pub mod api_more;
 pub mod api_plugins;
 pub mod api_presence;
 pub mod api_security;
+pub mod api_weather;
 pub mod api_zigbee;
 pub mod automations;
 pub mod broker;
@@ -57,6 +58,7 @@ pub mod sysstats;
 pub mod system;
 pub mod timers;
 pub mod update;
+pub mod weather;
 pub mod websec;
 pub mod zigbee_local;
 pub mod zigbee_map;
@@ -214,6 +216,8 @@ pub struct Core {
     /// Les plugins (connexions à la carte) et la découverte MQTT dont ils se servent.
     pub plugins: Arc<plugins::Plugins>,
     discovery: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Prévisions, station locale et alertes météo.
+    pub weather: Arc<weather::Weather>,
     /// Les effets de Heim (respiration, arc-en-ciel…) en cours sur les lampes.
     pub effects: effects::Effects,
     /// L'écran SPI branché sur la box (plugin « Écran 3,5" »).
@@ -401,6 +405,7 @@ impl Core {
             zigbee_local: zigbee_local::ZigbeeLocal::detect(&config.data_dir),
             perf: sysstats::Sampler::new(config.data_dir.clone()),
             plugins: plugins::Plugins::new(&config.data_dir),
+            weather: weather::Weather::open(&config.data_dir),
             discovery: Arc::new(std::sync::Mutex::new(None)),
         };
         core.init_plugins();
@@ -428,6 +433,7 @@ impl Core {
         dashboards::remove_auto_box_board(&core.settings);
         core.apply_screen();
         migrate::spawn_rooms(core.clone());
+        weather::spawn(core.clone());
         if !config.demo {
             // Au démarrage, puis toutes les heures (premier démarrage sans Internet…).
             let data = config.data_dir.clone();

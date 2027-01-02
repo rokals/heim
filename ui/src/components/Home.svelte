@@ -16,10 +16,11 @@
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
   import AlarmCard from './AlarmCard.svelte';
+  import SourcesBar from './SourcesBar.svelte';
   import InfoSheet from './InfoSheet.svelte';
   import { press } from '../lib/press.js';
   import { domainOf, resolveAction } from '../lib/tiles.js';
-  import { houseDefaults, houseEntity, resolveHouseAction } from '../lib/housecards.js';
+  import { houseDefaults, houseEntity, isSpecial, resolveHouseAction } from '../lib/housecards.js';
   import { cardSize, sizeFromPixels } from '../lib/layout.js';
   import { effectiveLook } from '../lib/theme.js';
   import { describe as alarmView } from '../lib/security.js';
@@ -482,6 +483,10 @@
   <AlarmCard />
 {/if}
 
+{#if !editing}
+  <SourcesBar />
+{/if}
+
 {#if empty && !zigbeeConfigured}
   <section class="setup">
     <h2>{tr("Connectez vos appareils Zigbee")}</h2>
@@ -586,7 +591,7 @@
             {@const dragging = drag && drag.moved && drag.from.section === s && drag.from.index === i}
             {@const dropBefore = drag?.moved && drag.to?.section === s && drag.to?.index === i}
             {@const size = sizeOf(c, s, i)}
-            {@const special = c.house && ['scenes', 'timers', 'clock'].includes(c.card.kind)}
+            {@const special = c.house && isSpecial(c.card.kind)}
             <div
               role="group"
               aria-label={c.card.name || c.entity?.name || c.card.text || tr("Tuile")}

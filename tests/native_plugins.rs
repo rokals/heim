@@ -18,7 +18,7 @@ def say(**m):
     print(json.dumps(m), flush=True)
 if VERSION == "3.0.0":
     print("cassé", file=sys.stderr); sys.exit(1)
-assert hello["type"] == "hello" and hello["api"] == 1
+assert hello["type"] == "hello" and hello["api"] >= 1 and hello["location"] is None
 data = hello["data"] or {"count": 0}
 say(type="ready", api=1)
 print("bonjour", hello["settings"].get("room"), file=sys.stderr, flush=True)
@@ -385,4 +385,101 @@ async fn official_plugins_come_with_heim() {
     }
     assert!(s.auto_update);
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// Un service météo d'essai : il répond dès qu'il sait où est la maison.
+const METEO: &str = r#"#!/usr/bin/env python3
+import json, sys, time
+hello = json.loads(sys.stdin.readline())
+def say(**m):
+    print(json.dumps(m), flush=True)
+say(type="ready", api=2)
+def send(place):
+    if not place:
+        return say(type="status", status="setup")
+    h = int(time.time()) // 3600 * 3600
+    hours = [{"time": h + i * 3600, "temperature": 9 - i, "gust": 90 if i == 2 else 20, "condition": "rain"} for i in range(24)]
+    say(type="weather", forecast={"source": {"name": "Essai"}, "hours": hours, "days": []})
+    say(type="weather", alerts={"source": {"name": "Essai"}, "items": []})
+    say(type="status", status="connected", detail=str(place["latitude"]))
+send(hello["location"])
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["type"] == "location":
+        send(m["location"])
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_weather_plugin_feeds_the_house() {
+    use sha2::Digest;
+    if !python() {
+        return;
+    }
+    let (data, www) = (dir("meteo"), dir("meteo-www"));
+    let (_web, port) = serve(&www).await;
+    std::fs::write(www.join("p"), METEO).unwrap();
+    let sum: String = sha2::Sha256::digest(METEO.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        www.join("heim-plugin.json"),
+        json!({
+            "id": "essai-meteo", "name": "Essai", "version": "1.0.0", "api": 2,
+            "category": "features", "provides": ["weather.forecast"], "permissions": ["location"],
+            "binaries": { heim::plugins::arch_key().unwrap(): {
+                "url": format!("http://127.0.0.1:{port}/p"), "sha256": sum } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let core = start(&data);
+    core.install_external(
+        None,
+        format!("http://127.0.0.1:{port}/heim-plugin.json"),
+        false,
+        &Map::new(),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        heim::weather::view(&core).await["ready"],
+        false,
+        "pas encore de lieu"
+    );
+    core.settings
+        .set_raw("location", json!({"latitude": 48.1, "longitude": 2.0}))
+        .unwrap();
+    // 90 km/h dans deux heures : l'automatisme peut réagir dès maintenant.
+    entity(&core, "binary_sensor.weather_strong_wind", "on").await;
+    let max = core.registry.get("sensor.weather_gust_max").await.unwrap();
+    assert_eq!(max.state.unwrap().value, 90.0);
+    let v = heim::weather::view(&core).await;
+    assert_eq!(v["source"]["name"], "Essai");
+    assert_eq!(v["alerts"][0]["kind"], "gust");
+    // Son manifeste n'annonce pas d'alertes officielles : refusées, et dit dans son journal.
+    assert!(v["official"].is_null());
+    assert!(
+        core.plugins
+            .log("essai-meteo")
+            .iter()
+            .any(|l| l.contains("weather.alerts"))
+    );
+    // Éteint : la source disparaît, mais rien n'est inventé.
+    let p = core
+        .edit_plugins(|s| {
+            let p = s.installed.get_mut("essai-meteo").unwrap();
+            p.enabled = false;
+            Ok(p.clone())
+        })
+        .unwrap();
+    core.apply_external(&p);
+    for _ in 0..400 {
+        if heim::weather::view(&core).await["ready"] == false {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("la prévision d'un plugin éteint est restée");
 }

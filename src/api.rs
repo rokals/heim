@@ -409,6 +409,12 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route("/appearance/me", put(boards::put_my_appearance))
         .route("/users/{id}/access", put(boards::put_access))
         .route("/sun", get(boards::sun))
+        .route("/weather", get(crate::api_weather::get_weather))
+        .route(
+            "/weather/config",
+            get(crate::api_weather::get_config).put(crate::api_weather::put_config),
+        )
+        .route("/weather/source", put(crate::api_weather::put_source))
         .route("/ws", get(ws_upgrade))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "route inconnue".into()) })
@@ -550,6 +556,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Option<Role> {
         | ["scenes"]
         | ["timers"]
         | ["security"]
+        | ["weather"]
             if get =>
         {
             Some(Role::Guest)

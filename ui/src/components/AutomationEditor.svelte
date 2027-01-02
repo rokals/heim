@@ -28,6 +28,8 @@
     syncBranches,
     traceResult,
     TRIGGER_TYPES,
+    WEATHER_SENSOR,
+    isWeather,
     VARIABLES,
   } from '../lib/automation.js';
   import { ago, slug } from '../lib/house.js';
@@ -68,7 +70,7 @@
   const scenes = $derived(all.filter((e) => e.domain === 'scene').sort(byName));
 
   const label = (e) =>
-    e.domain === 'automation' ? tr('{name} (automatisme)', { name: e.name }) : e.domain === 'group' ? tr('{name} (groupe)', { name: e.name }) : e.room ? `${e.name} (${e.room})` : e.name;
+    isWeather(e.entity_id) ? tr("Météo : {name}", { name: e.name }) : e.domain === 'automation' ? tr('{name} (automatisme)', { name: e.name }) : e.domain === 'group' ? tr('{name} (groupe)', { name: e.name }) : e.room ? `${e.name} (${e.room})` : e.name;
   const count = (n) => (n ? String(n) : '');
   const perTrigger = $derived(byTrigger(draft));
 
@@ -245,14 +247,14 @@
 {#snippet entitySelect(list, value, onpick, placeholder = tr("choisir un appareil"))}
   <select class="pick" value={value} onchange={(e) => onpick(e.currentTarget.value)}>
     <option value="" disabled>{placeholder}</option>
-    {#each list as e (e.entity_id)}<option value={e.entity_id}>{label(e)}</option>{/each}
+    {#each isWeather(value) ? list.filter((e) => isWeather(e.entity_id)) : list as e (e.entity_id)}<option value={e.entity_id}>{label(e)}</option>{/each}
   </select>
 {/snippet}
 
 {#snippet adder(types, onadd, text)}
   <select class="adder" value="" onchange={(e) => { onadd(e.currentTarget.value); e.currentTarget.value = ''; }} aria-label={text}>
     <option value="" disabled>{text}</option>
-    {#each types as t (t.type)}<option value={t.type}>{t.label}</option>{/each}
+    {#each types.filter((t) => t.type !== 'weather' || home.entities[WEATHER_SENSOR]) as t (t.type)}<option value={t.type}>{t.label}</option>{/each}
   </select>
 {/snippet}
 

@@ -138,6 +138,45 @@ fn fill(template: &str, parts: &[String]) -> String {
 
 /// Français → anglais. Les `{}` marquent les parties variables.
 pub const EN: &[(&str, &str)] = &[
+    // Météo.
+    ("Météo", "Weather"),
+    ("Température dehors", "Outside temperature"),
+    ("Humidité dehors", "Outside humidity"),
+    ("Vent", "Wind"),
+    ("Rafales", "Gusts"),
+    ("Rafale maximale prévue", "Highest gust expected"),
+    ("Température minimale prévue", "Lowest temperature expected"),
+    ("Fortes rafales", "Strong gusts"),
+    ("Gel", "Frost"),
+    ("Fortes pluies", "Heavy rain"),
+    ("Forte chaleur", "High heat"),
+    ("Orages", "Thunderstorms"),
+    ("Neige ou verglas", "Snow or ice"),
+    ("Pluie dans les 2 heures", "Rain within 2 hours"),
+    ("Alerte météo officielle", "Official weather warning"),
+    ("demain {}", "tomorrow {}"),
+    (
+        "{} mesurés en ce moment par la station.",
+        "{} measured right now by the station.",
+    ),
+    (
+        "Jusqu'à {}, entre {} et {}.",
+        "Up to {}, between {} and {}.",
+    ),
+    (
+        "Jusqu'à {} mm en une heure, entre {} et {}.",
+        "Up to {} mm in an hour, between {} and {}.",
+    ),
+    ("Prévus entre {} et {}.", "Expected between {} and {}."),
+    ("Entre {} et {}.", "Between {} and {}."),
+    ("En cours.", "Under way."),
+    ("Alerte jaune : {}", "Yellow warning: {}"),
+    ("Alerte orange : {}", "Orange warning: {}"),
+    ("Alerte rouge : {}", "Red warning: {}"),
+    ("mesure inconnue : {}", "unknown reading: {}"),
+    ("source inconnue", "unknown source"),
+    ("rôle inconnu", "unknown role"),
+    ("installez d'abord ce plugin", "install this plugin first"),
     // Comptes
     ("Invité", "Guest"),
     (

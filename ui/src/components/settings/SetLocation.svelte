@@ -1,6 +1,6 @@
 <script>
   import { tr } from '../../lib/i18n.js';
-  // La position sert uniquement à calculer le lever et le coucher du soleil, sur place.
+  // La position sert au lever et au coucher du soleil (calculés sur place) et à la météo.
   import { onMount } from 'svelte';
   import { api, toast } from '../../lib/store.svelte.js';
 
@@ -41,7 +41,7 @@
   }
 </script>
 
-<p class="muted">{tr("Utilisée seulement pour savoir quand il fait nuit, sans passer par Internet. Deux décimales suffisent : inutile d'être précis.")}</p>
+<p class="muted">{tr("Sert à savoir quand il fait nuit, calculé sur place, et à demander la météo du bon endroit : la source de météo choisie dans Sources la reçoit. Deux décimales suffisent (environ un kilomètre).")}</p>
 
 <form onsubmit={save}>
   <div class="two">

@@ -50,6 +50,9 @@ const RESERVED: &[&str] = &[
     "plugin",
     "plugins",
     "energy",
+    "weather",
+    "water",
+    "sources",
     "update",
     "alarm",
     "box",
@@ -154,6 +157,9 @@ pub struct Manifest {
     /// Installé d'office avec Heim.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preinstalled: bool,
+    /// Ce qu'il donne à Réglages > Sources : « weather.forecast », « weather.alerts ».
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binaries: BTreeMap<String, Binary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -836,7 +842,7 @@ impl Plugins {
             || p.id.clone(),
             |m| m.display_name(&crate::i18n::house_lang()),
         );
-        let mut session = Session::new(&job.core, &p.id, name).await;
+        let mut session = Session::new(&job.core, &p.id, name, p.manifest.as_ref()).await;
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return format!("impossible de lancer le plugin : {e}"),
@@ -981,6 +987,8 @@ mod tests {
             assert!(!m.builtin && m.preinstalled && m.native() && m.understood());
             assert!(m.manifest_url.as_deref().is_some_and(allowed_url));
         }
+        let w = s.iter().find(|m| m.id == "open-meteo").unwrap();
+        assert!(w.preinstalled && w.understood() && w.provides == ["weather.forecast"]);
         assert!(s.iter().all(|m| CATEGORIES.contains(&m.category.as_str())));
     }
 

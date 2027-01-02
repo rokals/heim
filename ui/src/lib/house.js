@@ -94,6 +94,8 @@ export function buildRooms(entities, order = []) {
     return rooms.get(name);
   };
   for (const d of devices) {
+    // La météo a ses propres tuiles : ses capteurs servent aux automatismes.
+    if (d.primary.integration === 'weather' && !d.room) continue;
     const r = room(d.room);
     if (d.controls.length) {
       for (const c of d.controls) r.controls.push({ entity: c, device: d });

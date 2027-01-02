@@ -4,9 +4,11 @@
   // minuteurs, l'horloge. Même cadre que les autres cartes, contenu à elles.
   import Icon from './Icon.svelte';
   import TimerTile from './TimerTile.svelte';
+  import WeatherBlock from './weather/WeatherBlock.svelte';
   import { isOn } from '../lib/house.js';
   import { command, home } from '../lib/store.svelte.js';
   import { cardSize } from '../lib/layout.js';
+  import { kindInfo, pageOf } from '../lib/housecards.js';
 
   /** preview : dans l'éditeur, rien ne part vers les appareils. */
   let { card, preview = false } = $props();
@@ -50,6 +52,18 @@
   <div class="frame timers" data-noswipe>
     {#each timers as t (t.entity_id)}<TimerTile entity={t} compact />{:else}<p class="empty">{tr("Aucun minuteur.")}</p>{/each}
   </div>
+{:else if pageOf(card.kind)}
+  <!-- Un appui ouvre la page. Un lien ne contiendrait pas une liste qui défile : un bouton-rôle. -->
+  <div
+    class="frame page"
+    role="link"
+    tabindex="0"
+    aria-label={card.name || kindInfo(card.kind).name}
+    onclick={() => !preview && (location.hash = pageOf(card.kind))}
+    onkeydown={(e) => e.key === 'Enter' && !preview && (location.hash = pageOf(card.kind))}
+  >
+    <WeatherBlock kind={card.kind} w={size.w} h={size.h} />
+  </div>
 {:else if card.kind === 'clock'}
   <div class="frame clock" class:big={size.h >= 2} class:row={size.h === 1}>
     <strong class="num">{time}</strong>
@@ -64,6 +78,10 @@
     background: var(--surface);
     box-shadow: var(--shadow);
     overflow: hidden;
+  }
+
+  .page {
+    cursor: pointer;
   }
 
   .scenes {

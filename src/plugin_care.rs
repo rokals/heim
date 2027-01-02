@@ -26,6 +26,10 @@ const NIGHT: u32 = 4;
 const FORMERLY_BUILTIN: [(&str, Option<&str>); 2] =
     [("tuya", Some("tuya-session.json")), ("matter", None)];
 const MIGRATED_KEY: &str = "plugins.migrated";
+/// La météo est arrivée avec la 0.31 : son plugin est ajouté une seule fois aux box déjà en
+/// service. Retiré ensuite par l'utilisateur, il ne revient pas.
+const WEATHER_KEY: &str = "plugins.weather_added";
+const WEATHER_PLUGIN: &str = "open-meteo";
 
 /// Ce qui attend le retour d'un plugin désinstallé.
 #[derive(Default, Serialize, Deserialize)]
@@ -119,10 +123,15 @@ impl Core {
         if now != done {
             let _ = self.settings.set(MIGRATED_KEY, &now);
         }
+        let weather = self.settings.get_raw(WEATHER_KEY).is_none();
+        if weather {
+            let _ = self.settings.set(WEATHER_KEY, &true);
+        }
         let _ = self.edit_plugins(|s| {
             for m in store.iter().filter(|m| !m.builtin) {
                 let was_builtin = s.installed.get(&m.id).is_some_and(|p| p.builtin);
-                if !(was_builtin || first && m.preinstalled) {
+                let new_weather = weather && m.id == WEATHER_PLUGIN && !s.has(&m.id);
+                if !(was_builtin || first && m.preinstalled || new_weather) {
                     continue;
                 }
                 s.installed.insert(

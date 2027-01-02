@@ -40,7 +40,7 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
   - *Leaving*: everything off, and the alarm armed if you wish;
   - who's home, alarm, triggered automations;
   - low batteries, unreachable devices;
-  - sun, clock, scenes, timers.
+  - sun, clock, scenes, timers, weather.
 
 ### Devices and connections
 - **Zigbee** through Zigbee2MQTT (Sonoff ZBDongle-E or similar), **on the box itself**: the SD
@@ -72,6 +72,18 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
 - **External plugins** from any GitHub repository, with their memory shown and a clear warning
   (uncertified developer, performance) that must be read for 5 seconds. They run next to Heim,
   never inside it. Writing one: [docs/PLUGINS.md](docs/PLUGINS.md).
+
+### Weather
+- **A ready-made page**: now, hour by hour, the week, wind, rain, sun, air. Every block is also a
+  tile for the home screen.
+- **Choose where it comes from** in Settings › Sources: forecasts from
+  [Open-Meteo](https://open-meteo.com/) by default (worldwide, no account), official warnings from
+  your country's service (Météo-France for now). Each is a plugin: writing one for another country
+  is a short job.
+- **Your own sensors first**: link what you have outside, one reading at a time. If it goes quiet,
+  the forecast takes over and Heim says so.
+- **Alerts** for strong gusts, frost, heavy rain, heat, storms and snow, with your own thresholds:
+  a banner, a notification, and a trigger for your automations.
 
 ### Scenes and automations
 - **Scenes**: each device set the way you want, with a live preview on the real lamps,

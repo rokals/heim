@@ -4,6 +4,7 @@
 
 import { tr, locale } from './i18n.js';
 import { describe as alarmView } from './security.js';
+import { WEATHER_KINDS } from './weather.js';
 
 export const HOUSE_KINDS = [
   { kind: 'lights', name: tr("Toutes les lumières"), hint: tr("Combien sont allumées ; un appui éteint tout"), icon: 'bulb', w: 2, h: 1 },
@@ -19,7 +20,14 @@ export const HOUSE_KINDS = [
   { kind: 'clock', name: tr("Horloge"), hint: tr("L’heure et la date"), icon: 'timer', w: 2, h: 2 },
   { kind: 'scenes', name: tr("Scènes"), hint: tr("Toutes les scènes, d’un appui"), icon: 'scene', w: 4, h: 1 },
   { kind: 'timers', name: tr("Minuteurs en cours"), hint: tr("Ceux qui tournent, avec leur décompte"), icon: 'timer', w: 4, h: 1 },
+  ...WEATHER_KINDS,
 ];
+
+/** Les tuiles qui ouvrent une page toute faite, et laquelle. */
+export const pageOf = (kind) => (String(kind).startsWith('weather_') ? 'meteo' : null);
+
+/** Celles qui ont leur propre dessin, au lieu d'un bouton. */
+export const isSpecial = (kind) => ['scenes', 'timers', 'clock'].includes(kind) || pageOf(kind) !== null;
 
 export const kindInfo = (kind) => HOUSE_KINDS.find((k) => k.kind === kind) ?? { kind, name: tr("Tuile"), icon: 'house', w: 2, h: 1 };
 

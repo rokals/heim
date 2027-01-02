@@ -6,6 +6,7 @@
   import SetNotifications from './settings/SetNotifications.svelte';
   import SetAlerts from './settings/SetAlerts.svelte';
   import SetLocation from './settings/SetLocation.svelte';
+  import SetSources from './settings/SetSources.svelte';
   import SetRemote from './settings/SetRemote.svelte';
   import SetAccounts from './settings/SetAccounts.svelte';
   import SetPresence from './settings/SetPresence.svelte';
@@ -48,10 +49,11 @@
     { id: 'presence', label: tr("Présence"), icon: 'motion', hint: tr("Qui est à la maison (Wi-Fi)") },
     { id: 'maison', label: tr("Maison"), icon: 'house', hint: home.layout?.rooms?.length ? tr("{v} · {length} pièce(s)", { v: home.layout.name || tr("La maison"), length: home.layout.rooms.length }) : tr("Étages et pièces") },
     { id: 'integrations', label: tr("Connexions"), icon: 'plug', hint: integrationsHint },
+    { id: 'sources', label: tr("Sources"), icon: 'cloud', hint: tr("Météo : d'où viennent les données") },
     { id: 'reseau', label: tr("Réseau"), icon: 'link', hint: tr("Wi-Fi du Raspberry Pi") },
     { id: 'notifications', label: tr("Notifications"), icon: 'bell', hint: tr("Sur ce téléphone, et les autres"), all: true },
     { id: 'alertes', label: tr("Alertes"), icon: 'battery', hint: tr("Piles, fuites, box, consommation") },
-    { id: 'lieu', label: tr("Lieu"), icon: 'sun', hint: tr("Pour le lever et le coucher du soleil") },
+    { id: 'lieu', label: tr("Lieu"), icon: 'sun', hint: tr("Pour le soleil et la météo") },
     { id: 'acces', label: tr("Accès à distance"), icon: 'link', hint: tr("Heim depuis dehors, avec Tailscale") },
     { id: 'journal', label: tr("Journal"), icon: 'history', hint: tr("Tout ce qui s’est passé, et qui l’a fait"), member: true },
     { id: 'sauvegarde', label: tr("Sauvegarde"), icon: 'drop', hint: tr("Chaque nuit, télécharger, restaurer") },
@@ -95,6 +97,8 @@
       <SetHome />
     {:else if root === 'integrations'}
       <SetIntegrations {detail} {onnavigate} />
+    {:else if root === 'sources'}
+      <SetSources {detail} {onnavigate} />
     {:else if root === 'reseau'}
       <SetNetwork />
     {:else if root === 'securite'}

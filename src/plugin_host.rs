@@ -1,4 +1,4 @@
-//! Le langage entre Heim et ses plugins (API v1).
+//! Le langage entre Heim et ses plugins (API v1, et v2 pour la météo).
 //!
 //! Un plugin qui annonce `"api": 1` dans son manifeste parle à Heim par son entrée et sa sortie
 //! standard : une ligne, un message JSON. La sortie d'erreur est son journal. Le détail des
@@ -20,7 +20,8 @@ use crate::devices::{self, DeviceControls};
 use crate::model::{Attributes, Domain, EntityMeta};
 
 /// La version du langage que ce Heim comprend.
-pub const API: u32 = 1;
+/// 1 : appareils, pages, notifications. 2 : météo, et lieu de la maison.
+pub const API: u32 = 2;
 /// Une ligne plus longue vient d'un programme fou : on l'arrête.
 const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Ce qu'un plugin peut garder dans la base.
@@ -59,6 +60,9 @@ pub struct Session<'a> {
     id: &'a str,
     /// Le nom du plugin, pour les notifications.
     name: String,
+    /// Ce que son manifeste annonce, et ce qu'il demande.
+    provides: Vec<String>,
+    permissions: Vec<String>,
     owned: HashSet<String>,
     pending: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     next: u64,
@@ -66,7 +70,12 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    pub async fn new(core: &'a Core, id: &'a str, name: String) -> Self {
+    pub async fn new(
+        core: &'a Core,
+        id: &'a str,
+        name: String,
+        manifest: Option<&crate::plugins::Manifest>,
+    ) -> Self {
         let owned = core
             .registry
             .snapshot()
@@ -79,11 +88,24 @@ impl<'a> Session<'a> {
             core,
             id,
             name,
+            provides: manifest.map(|m| m.provides.clone()).unwrap_or_default(),
+            permissions: manifest.map(|m| m.permissions.clone()).unwrap_or_default(),
             owned,
             pending: HashMap::new(),
             next: 0,
             said: Said::default(),
         }
+    }
+
+    /// Où est la maison : seulement pour un plugin qui l'a demandé (et montré avant d'installer).
+    fn location(&self) -> Value {
+        if !self.permissions.iter().any(|p| p == "location") {
+            return Value::Null;
+        }
+        self.core
+            .settings
+            .get_raw(crate::settings::LOCATION)
+            .unwrap_or_default()
     }
 
     pub fn hello(&self, settings: &Value, dir: &std::path::Path) -> Value {
@@ -95,6 +117,7 @@ impl<'a> Session<'a> {
             "settings": settings,
             "data": self.core.settings.get_raw(&data_key(self.id)),
             "dir": dir,
+            "location": self.location(),
         })
     }
 
@@ -130,6 +153,12 @@ impl<'a> Session<'a> {
             }
             Event::SettingsChanged { key } if key == crate::api_boards::APPEARANCE_KEY => {
                 Some(json!({ "type": "lang", "lang": crate::i18n::house_lang() }))
+            }
+            Event::SettingsChanged { key }
+                if key == crate::settings::LOCATION
+                    && self.permissions.iter().any(|p| p == "location") =>
+            {
+                Some(json!({ "type": "location", "location": self.location() }))
             }
             _ => None,
         }
@@ -214,6 +243,7 @@ impl<'a> Session<'a> {
                 let data = v["data"].take();
                 self.core.settings.set_raw(&data_key(self.id), data)?;
             }
+            "weather" => self.core.weather.receive(self.id, &self.provides, &mut v)?,
             "page_changed" => self.core.settings.touch(&data_key(self.id)),
             "notify" => self.notify(&v["note"])?,
             "resolve" => {

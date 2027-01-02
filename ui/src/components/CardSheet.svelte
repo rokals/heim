@@ -11,7 +11,7 @@
   import Tile from './Tile.svelte';
   import ColorPick from './ColorPick.svelte';
   import HouseSpecial from './HouseSpecial.svelte';
-  import { houseActionLabel, houseActions, houseDefaults, kindInfo } from '../lib/housecards.js';
+  import { houseActionLabel, houseActions, houseDefaults, isSpecial, kindInfo } from '../lib/housecards.js';
   import { home, homeRooms } from '../lib/store.svelte.js';
   import { isConfigured } from '../lib/security.js';
   import {
@@ -47,9 +47,9 @@
   const d = domainOf(original.entity_id);
   const controllable = ['light', 'switch'].includes(d);
   // Cartes « Maison » : sans appareil, elles se règlent comme les autres (sauf Scènes,
-  // Minuteurs et Horloge, qui ont leur propre affichage : taille et section seulement).
+  // Minuteurs, Horloge et Météo, qui ont leur propre affichage : taille et section seulement).
   const house = kind === 'house';
-  const special = house && ['scenes', 'timers', 'clock'].includes(original.kind);
+  const special = house && isSpecial(original.kind);
   const tiled = kind === 'entity' || (house && !special);
 
   let card = $state({ ...structuredClone(original), ...cardSize(original, entity) });

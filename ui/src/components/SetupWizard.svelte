@@ -521,7 +521,7 @@
         <button class="btn quiet" type="submit" disabled={!custom.trim()}>{tr('Ajouter')}</button>
       </form>
       <h2>{tr('Lieu et heure')}</h2>
-      <p class="muted small">{tr('Le lieu sert seulement au lever et au coucher du soleil, calculés sans Internet. Deux décimales suffisent.')}</p>
+      <p class="muted small">{tr('Le lieu sert au lever et au coucher du soleil, calculés sans Internet, et à la météo : Open-Meteo le reçoit, arrondi à un kilomètre environ (réglable dans Réglages, Sources).')}</p>
       <div class="two">
         <label class="field"><span>{tr('Latitude')}</span><input class="input num" type="number" step="0.01" bind:value={lat} placeholder="47.21" /></label>
         <label class="field"><span>{tr('Longitude')}</span><input class="input num" type="number" step="0.01" bind:value={lon} placeholder="-1.55" /></label>
