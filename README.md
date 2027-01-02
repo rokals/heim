@@ -93,6 +93,13 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
 - Several sources at once (meter, panels, battery, plugs), off-peak prices, and totals that catch
   up after a power cut.
 
+### Water, heating oil and gas
+- **One line per meter and per tank**, as many as you like: mains water, rainwater tank, heating
+  oil, mains gas, bottles. Heim only offers the sensors that fit.
+- **Tanks**: what's left in per cent and litres (from a height, a weight or an
+  ultrasonic sensor; upright or lying tanks), how many days it will last, a warning when it gets
+  low, and the last refill.
+
 ### Scenes and automations
 - **Scenes**: each device set the way you want, with a live preview on the real lamps,
   templates, fades, and “on for 2 h”.

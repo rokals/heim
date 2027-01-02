@@ -95,6 +95,13 @@ Une clé Zigbee branchée sur la box, et c'est tout : Zigbee2MQTT et un broker M
 - Plusieurs sources à la fois (compteur, panneaux, batterie, prises), prix en heures creuses, et
   des totaux qui se rattrapent après une coupure.
 
+### Eau, fioul et gaz
+- **Une ligne par compteur et par cuve**, autant que vous voulez : eau courante, eau de
+  récupération, fioul, gaz de ville, bouteilles. Heim ne propose que les capteurs qui conviennent.
+- **Les cuves** : ce qui reste en pourcentage et en litres (d'après une hauteur, un poids ou un
+  capteur à ultrasons ; cuve droite ou couchée), pour combien de jours, une alerte quand le niveau
+  est bas, et le dernier remplissage.
+
 ### Scènes et automatismes
 - **Scènes** : chaque appareil réglé comme vous voulez, aperçu en direct sur les vraies lampes,
   modèles, fondus, « activer pour 2 h ».

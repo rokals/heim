@@ -11,6 +11,7 @@
   import { home, homeRooms } from '../lib/store.svelte.js';
   import { HOUSE_KINDS } from '../lib/housecards.js';
   import { isConfigured } from '../lib/security.js';
+  import { KINDS as LINE_KINDS, linesOf } from '../lib/usage.js';
 
   let { dashboard, section = 0, onadd, onclose } = $props();
 
@@ -147,7 +148,7 @@
     <p class="muted small">{tr("Ces tuiles ne sont liées à aucun appareil : elles se recalculent toutes seules, une lampe ajoutée demain compte aussitôt.")}</p>
     <ul>
       {#each HOUSE as o (o.id)}
-        {@const multi = o.id === 'room' || (o.id === 'leave' && alarmReady)}
+        {@const multi = o.id === 'room' || (o.id === 'usage_line' && linesOf(home.usage, 'fluids').length > 1) || (o.id === 'leave' && alarmReady)}
         <li class:open={open === o.id}>
           <button class="row" onclick={() => (multi ? (open = open === o.id ? null : o.id) : onadd(target, structuredClone(o.card)))}>
             <span class="ic"><Icon name={o.icon} size={20} /></span>
@@ -160,6 +161,12 @@
                 <button class="choice" onclick={() => onadd(target, { ...structuredClone(o.card), room: r })}><strong>{r}</strong><span>{tr("Lumières de la pièce")}</span></button>
               {:else}
                 <p class="muted">{tr("Aucune pièce : créez-en dans Réglages, Maison.")}</p>
+              {/each}
+            </div>
+          {:else if open === o.id && o.id === 'usage_line'}
+            <div class="choices">
+              {#each linesOf(home.usage, 'fluids') as l (l.id)}
+                <button class="choice" onclick={() => onadd(target, { ...structuredClone(o.card), line: l.id })}><strong>{l.name}</strong><span>{LINE_KINDS[l.kind].name}</span></button>
               {/each}
             </div>
           {:else if open === o.id && o.id === 'leave'}
@@ -325,6 +332,12 @@
   .choice span {
     font-size: 12px;
     color: var(--muted);
+  }
+
+  @media (max-width: 430px) {
+    .count {
+      display: none;
+    }
   }
 
   .kinds {

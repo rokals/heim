@@ -20,6 +20,7 @@
   import Devices from './components/Devices.svelte';
   import Automations from './components/Automations.svelte';
   import Settings from './components/Settings.svelte';
+  import FluidsPage from './components/usage/FluidsPage.svelte';
   import EnergyPage from './components/usage/EnergyPage.svelte';
   import WeatherPage from './components/weather/WeatherPage.svelte';
   import LoginScreen from './components/LoginScreen.svelte';
@@ -38,7 +39,7 @@
   ];
 
   // Les pages toutes faites, ouvertes par une tuile ou un raccourci : pas d'onglet à elles.
-  const PAGES = ['meteo', 'energie'];
+  const PAGES = ['meteo', 'energie', 'eau'];
 
   // Adresse du type #reglages/connexions : l'onglet, puis la page dans l'onglet.
   const fromHash = () => {
@@ -210,6 +211,8 @@
       <WeatherPage onback={() => go('maison')} onsettings={() => go('reglages', 'sources/meteo')} onlocation={() => go('reglages', 'lieu')} />
     {:else if tab === 'energie'}
       <EnergyPage onback={() => go('maison')} onsettings={() => go('reglages', 'sources/electricite')} />
+    {:else if tab === 'eau'}
+      <FluidsPage onback={() => go('maison')} onsettings={() => go('reglages', 'sources/eau')} />
     {:else if tab === 'reglages'}
       <Settings page={route.sub} onnavigate={(sub) => go('reglages', sub)} />
     {:else}

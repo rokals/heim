@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte';
   import TimerTile from './TimerTile.svelte';
   import EnergyBlock from './usage/EnergyBlock.svelte';
+  import LineBlock from './usage/LineBlock.svelte';
   import WeatherBlock from './weather/WeatherBlock.svelte';
   import { isOn } from '../lib/house.js';
   import { command, home } from '../lib/store.svelte.js';
@@ -63,7 +64,7 @@
     onclick={() => !preview && (location.hash = pageOf(card.kind))}
     onkeydown={(e) => e.key === 'Enter' && !preview && (location.hash = pageOf(card.kind))}
   >
-    {#if pageOf(card.kind) === 'energie'}<EnergyBlock kind={card.kind} w={size.w} h={size.h} />{:else}<WeatherBlock kind={card.kind} w={size.w} h={size.h} />{/if}
+    {#if pageOf(card.kind) === 'energie'}<EnergyBlock kind={card.kind} w={size.w} h={size.h} />{:else if pageOf(card.kind) === 'eau'}<LineBlock line={card.line} w={size.w} h={size.h} />{:else}<WeatherBlock kind={card.kind} w={size.w} h={size.h} />{/if}
   </div>
 {:else if card.kind === 'clock'}
   <div class="frame clock" class:big={size.h >= 2} class:row={size.h === 1}>

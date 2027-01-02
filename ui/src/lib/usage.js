@@ -28,6 +28,10 @@ export const ENERGY_KINDS = [
   { kind: 'energy_top', name: tr("Plus gros consommateurs"), hint: tr("Ce qui tire le plus en ce moment"), icon: 'plug', w: 4, h: 2 },
 ];
 
+export const FLUID_KINDS = [
+  { kind: 'usage_line', name: tr("Eau, fioul ou gaz"), hint: tr("Une cuve et son niveau, ou un compteur"), icon: 'drop', w: 2, h: 2 },
+];
+
 const num = (v, d) => new Intl.NumberFormat(locale(), { maximumFractionDigits: d }).format(v);
 
 /** « 850 W », « 1,53 kVA », « 8,5 L/min ». */
@@ -131,6 +135,7 @@ export function blankLine(kind) {
   const l = { id: '', kind, name: KINDS[kind].name, index: [] };
   if (isTank(kind)) Object.assign(l, { tank: { capacity: kind === 'bottle' ? 13 : 1000, height: 0, shape: 'upright', from_top: false, gap: 0, tare: 0 }, low_at: 15 });
   if (kind === 'device') l.name = '';
+  if (kind === 'bottle') l.name = tr("Gaz");
   return l;
 }
 

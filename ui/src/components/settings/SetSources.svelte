@@ -18,6 +18,7 @@
   const ROWS = $derived([
     { id: 'meteo', icon: 'cloud', label: tr("Météo"), hint: weatherHint },
     { id: 'electricite', icon: 'bolt', label: tr("Électricité"), hint: home.usage?.found ? tr("Un compteur reconnu vous attend") : names('energy') || tr("Compteur, panneaux, prises : rien encore") },
+    { id: 'eau', icon: 'drop', label: tr("Eau, fioul et gaz"), hint: names('fluids') || tr("Compteurs et cuves : rien encore") },
   ]);
 </script>
 
@@ -25,6 +26,8 @@
   <SourceWeather {onnavigate} />
 {:else if detail === 'electricite'}
   <SourceUsage topic="energy" />
+{:else if detail === 'eau'}
+  <SourceUsage topic="fluids" />
 {:else}
   <p class="muted">{tr("Choisissez d'où viennent les données. Heim s'occupe de la page, des tuiles et des alertes.")}</p>
   <ul>
