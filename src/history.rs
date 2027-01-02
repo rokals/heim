@@ -104,7 +104,15 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
              ts INTEGER NOT NULL,
              v REAL NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS samples_entity ON samples(entity_id, ts);",
+         CREATE INDEX IF NOT EXISTS samples_entity ON samples(entity_id, ts);
+         CREATE TABLE IF NOT EXISTS usage_hour (
+             line TEXT NOT NULL, hour INTEGER NOT NULL, amount REAL NOT NULL, cost REAL NOT NULL,
+             PRIMARY KEY (line, hour)
+         );
+         CREATE TABLE IF NOT EXISTS usage_day (
+             line TEXT NOT NULL, day TEXT NOT NULL, amount REAL NOT NULL, cost REAL NOT NULL,
+             PRIMARY KEY (line, day)
+         );",
     )?;
     Ok(conn)
 }
@@ -196,6 +204,79 @@ impl History {
         }
     }
 
+    /// Ajoute aux totaux de consommation : (ligne, heure, jour, quantité, coût).
+    pub fn add_usage(&self, rows: &[(String, i64, String, f64, f64)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.conn.lock() else {
+            return;
+        };
+        let Some(conn) = guard.as_mut() else {
+            return;
+        };
+        let result = (|| -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            for (line, hour, day, amount, cost) in rows {
+                tx.execute(
+                    "INSERT INTO usage_hour VALUES (?1, ?2, ?3, ?4) ON CONFLICT (line, hour)
+                     DO UPDATE SET amount = amount + ?3, cost = cost + ?4",
+                    params![line, hour, amount, cost],
+                )?;
+                tx.execute(
+                    "INSERT INTO usage_day VALUES (?1, ?2, ?3, ?4) ON CONFLICT (line, day)
+                     DO UPDATE SET amount = amount + ?3, cost = cost + ?4",
+                    params![line, day, amount, cost],
+                )?;
+            }
+            tx.commit()
+        })();
+        if let Err(e) = result {
+            tracing::warn!("consommations : écriture impossible : {e}");
+        }
+    }
+
+    /// Les totaux gardés : par jour, puis par heure.
+    #[allow(clippy::type_complexity)]
+    pub fn usage(
+        &self,
+    ) -> (
+        Vec<(String, String, f64, f64)>,
+        Vec<(String, i64, f64, f64)>,
+    ) {
+        let Ok(guard) = self.conn.lock() else {
+            return Default::default();
+        };
+        let Some(conn) = guard.as_ref() else {
+            return Default::default();
+        };
+        let days = conn
+            .prepare("SELECT line, day, amount, cost FROM usage_day")
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+        let hours = conn
+            .prepare("SELECT line, hour, amount, cost FROM usage_hour")
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+        (days, hours)
+    }
+
+    /// Une ligne supprimée emporte ses totaux.
+    pub fn forget_usage(&self, line: &str) {
+        if let Ok(guard) = self.conn.lock()
+            && let Some(conn) = guard.as_ref()
+        {
+            let _ = conn.execute("DELETE FROM usage_hour WHERE line = ?1", params![line]);
+            let _ = conn.execute("DELETE FROM usage_day WHERE line = ?1", params![line]);
+        }
+    }
+
     fn prune(&self) {
         let Ok(guard) = self.conn.lock() else {
             return;
@@ -208,6 +289,13 @@ impl History {
         let sample_limit = (now - TimeDelta::days(SAMPLE_DAYS)).timestamp();
         let _ = conn.execute("DELETE FROM log WHERE ts < ?1", params![log_limit]);
         let _ = conn.execute("DELETE FROM samples WHERE ts < ?1", params![sample_limit]);
+        let hour_limit = (now - TimeDelta::days(3)).timestamp();
+        let day_limit = (now - TimeDelta::days(400)).format("%Y-%m-%d").to_string();
+        let _ = conn.execute(
+            "DELETE FROM usage_hour WHERE hour < ?1",
+            params![hour_limit],
+        );
+        let _ = conn.execute("DELETE FROM usage_day WHERE day < ?1", params![day_limit]);
     }
 
     /// Les entrées les plus récentes d'abord, y compris celles pas encore écrites.

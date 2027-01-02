@@ -138,6 +138,33 @@ fn fill(template: &str, parts: &[String]) -> String {
 
 /// Français → anglais. Les `{}` marquent les parties variables.
 pub const EN: &[(&str, &str)] = &[
+    // Consommations.
+    ("{} aujourd'hui", "{} today"),
+    ("{}, coût du jour", "{}, today's cost"),
+    ("{}, niveau", "{}, level"),
+    ("Niveau bas", "Low level"),
+    ("{} : il reste {} %.", "{}: {} % left."),
+    ("{} lignes au plus", "{} lines at most"),
+    ("chaque ligne doit avoir un nom", "each line needs a name"),
+    (
+        "« {} » : choisissez au moins un capteur",
+        "“{}”: choose at least one sensor",
+    ),
+    (
+        "plage d'heures creuses illisible : {} (attendu 22:30-06:30)",
+        "unreadable off-peak period: {} (expected 22:30-06:30)",
+    ),
+    ("Compteur", "Meter"),
+    ("Heures creuses", "Off-peak"),
+    ("Heures pleines", "Peak"),
+    ("Heures normales", "Normal hours"),
+    ("Heures de pointe", "Critical hours"),
+    ("Bleu, heures creuses", "Blue, off-peak"),
+    ("Bleu, heures pleines", "Blue, peak"),
+    ("Blanc, heures creuses", "White, off-peak"),
+    ("Blanc, heures pleines", "White, peak"),
+    ("Rouge, heures creuses", "Red, off-peak"),
+    ("Rouge, heures pleines", "Red, peak"),
     // Météo.
     ("Météo", "Weather"),
     ("Température dehors", "Outside temperature"),

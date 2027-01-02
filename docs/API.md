@@ -45,6 +45,9 @@ GET    /api/screens | PUT /api/screens/{id} | DELETE /api/screens/{id} | POST /a
 GET    /api/appearance | PUT /api/appearance | PUT /api/appearance/me
 PUT    /api/users/{id}/access            {"board": "kitchen", "can_edit": false, "can_add": true, "hidden_tabs": [], "readonly": []}
 GET    /api/sun
+GET    /api/usage                        consumption lines: live power, level left, totals (hours, days, months) as [amount, cost]
+GET    /api/usage/config                 lines, currency, and recognised meters not used yet ("found")
+PUT    /api/usage/config                 {"currency": "€", "lines": [{"kind": "grid", "name": "Meter", "power": "sensor.x", "index": [{"entity": "sensor.y"}], "price": 0.2}]}
 GET    /api/weather                      now, hours, days, Heim's alerts, official alerts (always °C, km/h, mm, hPa; times in Unix seconds)
 GET    /api/weather/config               settings, and the plugins that can feed each role
 PUT    /api/weather/config               {"station": {"wind": "sensor.x"}, "watch": {"gust": {"on": true, "at": 80}}, "units": {"temp": "c", "wind": "kmh"}, ...}

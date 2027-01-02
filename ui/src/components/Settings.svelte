@@ -49,7 +49,7 @@
     { id: 'presence', label: tr("Présence"), icon: 'motion', hint: tr("Qui est à la maison (Wi-Fi)") },
     { id: 'maison', label: tr("Maison"), icon: 'house', hint: home.layout?.rooms?.length ? tr("{v} · {length} pièce(s)", { v: home.layout.name || tr("La maison"), length: home.layout.rooms.length }) : tr("Étages et pièces") },
     { id: 'integrations', label: tr("Connexions"), icon: 'plug', hint: integrationsHint },
-    { id: 'sources', label: tr("Sources"), icon: 'cloud', hint: tr("Météo : d'où viennent les données") },
+    { id: 'sources', label: tr("Sources"), icon: 'cloud', hint: tr("Météo, électricité : d'où viennent les données") },
     { id: 'reseau', label: tr("Réseau"), icon: 'link', hint: tr("Wi-Fi du Raspberry Pi") },
     { id: 'notifications', label: tr("Notifications"), icon: 'bell', hint: tr("Sur ce téléphone, et les autres"), all: true },
     { id: 'alertes', label: tr("Alertes"), icon: 'battery', hint: tr("Piles, fuites, box, consommation") },

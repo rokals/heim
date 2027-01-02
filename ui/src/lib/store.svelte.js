@@ -74,6 +74,8 @@ export const home = $state({
   sun: null,
   /** Météo : maintenant, heures, jours, alertes (null tant que pas chargée). */
   weather: null,
+  /** Électricité, eau, fioul, gaz : { currency, lines, found } (totaux, par 5 minutes). */
+  usage: null,
   automations: [],
   lastRun: {},
   /** Alarme : { status, config, log, snapshots } (null tant que pas chargé) */
@@ -359,6 +361,7 @@ function openSocket() {
     loadLook();
     loadSun();
     loadWeather();
+    loadUsage();
     if (isMember()) loadAutomations();
     loadSecurity();
     loadCenter();
@@ -497,6 +500,7 @@ function handle(ev) {
       if (ev.key === 'dashboards') loadBoards();
       if (ev.key === 'appearance') loadLook();
       if (ev.key === 'location') loadSun();
+      if (ev.key === 'usage' || ev.key === 'usage.totals') loadUsage();
       if (ev.key === 'weather' || ev.key === 'location') loadWeather();
       if (ev.key === 'accounts') {
         loadMe();
@@ -722,6 +726,14 @@ export async function saveMyLook(look) {
     await api('/appearance/me', { method: 'PUT', body: look });
   } catch (e) {
     toast(e.message, 'alert');
+  }
+}
+
+export async function loadUsage() {
+  try {
+    home.usage = await quick('/usage');
+  } catch {
+    /* les derniers totaux restent affichés */
   }
 }
 

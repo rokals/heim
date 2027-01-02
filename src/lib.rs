@@ -20,6 +20,7 @@ pub mod api_more;
 pub mod api_plugins;
 pub mod api_presence;
 pub mod api_security;
+pub mod api_usage;
 pub mod api_weather;
 pub mod api_zigbee;
 pub mod automations;
@@ -58,6 +59,7 @@ pub mod sysstats;
 pub mod system;
 pub mod timers;
 pub mod update;
+pub mod usage;
 pub mod weather;
 pub mod websec;
 pub mod zigbee_local;
@@ -218,6 +220,8 @@ pub struct Core {
     discovery: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Prévisions, station locale et alertes météo.
     pub weather: Arc<weather::Weather>,
+    /// Électricité, eau, fioul, gaz : ce qui passe et ce qui reste.
+    pub usage: Arc<usage::Usage>,
     /// Les effets de Heim (respiration, arc-en-ciel…) en cours sur les lampes.
     pub effects: effects::Effects,
     /// L'écran SPI branché sur la box (plugin « Écran 3,5" »).
@@ -406,6 +410,7 @@ impl Core {
             perf: sysstats::Sampler::new(config.data_dir.clone()),
             plugins: plugins::Plugins::new(&config.data_dir),
             weather: weather::Weather::open(&config.data_dir),
+            usage: usage::Usage::open(&config.data_dir),
             discovery: Arc::new(std::sync::Mutex::new(None)),
         };
         core.init_plugins();
@@ -434,6 +439,7 @@ impl Core {
         core.apply_screen();
         migrate::spawn_rooms(core.clone());
         weather::spawn(core.clone());
+        usage::spawn(core.clone());
         if !config.demo {
             // Au démarrage, puis toutes les heures (premier démarrage sans Internet…).
             let data = config.data_dir.clone();
@@ -480,6 +486,7 @@ impl Core {
         let core = self.clone();
         let _ = tokio::task::spawn_blocking(move || {
             core.store.flush_blocking();
+            usage::flush(&core);
             history::shutdown(&core.history);
             core.broker.flush();
         })

@@ -51,6 +51,7 @@ const RESERVED: &[&str] = &[
     "plugins",
     "energy",
     "weather",
+    "usage",
     "water",
     "sources",
     "update",

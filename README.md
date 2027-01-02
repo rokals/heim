@@ -85,6 +85,14 @@ Plug a Zigbee stick into the box and that's it: Zigbee2MQTT and an MQTT broker c
 - **Alerts** for strong gusts, frost, heavy rain, heat, storms and snow, with your own thresholds:
   a banner, a notification, and a trigger for your automations.
 
+### Electricity
+- **A ready-made page**: power right now, today, the month and the year in kWh and in money, solar,
+  and what draws the most. Every block is also a tile.
+- **Your meter in one tap**: Heim recognises the LiXee ZLinky (French Linky meters) and links
+  everything, peak and off-peak included. For any other meter, pick its sensors from a short list.
+- Several sources at once (meter, panels, battery, plugs), off-peak prices, and totals that catch
+  up after a power cut.
+
 ### Scenes and automations
 - **Scenes**: each device set the way you want, with a live preview on the real lamps,
   templates, fades, and “on for 2 h”.

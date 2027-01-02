@@ -86,6 +86,15 @@ Une clé Zigbee branchée sur la box, et c'est tout : Zigbee2MQTT et un broker M
 - **Alertes** de fortes rafales, gel, fortes pluies, chaleur, orages et neige, avec vos seuils :
   un bandeau, une notification, et un déclencheur pour vos automatismes.
 
+### Électricité
+- **Une page toute faite** : la puissance du moment, la journée, le mois et l'année en kWh et en
+  euros, le solaire, et ce qui tire le plus. Chaque bloc est aussi une tuile.
+- **Votre compteur en un appui** : Heim reconnaît le LiXee ZLinky (compteur Linky) et lie tout,
+  heures pleines et creuses comprises. Pour un autre compteur, on choisit ses capteurs dans une
+  liste courte.
+- Plusieurs sources à la fois (compteur, panneaux, batterie, prises), prix en heures creuses, et
+  des totaux qui se rattrapent après une coupure.
+
 ### Scènes et automatismes
 - **Scènes** : chaque appareil réglé comme vous voulez, aperçu en direct sur les vraies lampes,
   modèles, fondus, « activer pour 2 h ».

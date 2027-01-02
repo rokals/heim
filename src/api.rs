@@ -414,6 +414,11 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
             "/weather/config",
             get(crate::api_weather::get_config).put(crate::api_weather::put_config),
         )
+        .route("/usage", get(crate::api_usage::get_usage))
+        .route(
+            "/usage/config",
+            get(crate::api_usage::get_config).put(crate::api_usage::put_config),
+        )
         .route("/weather/source", put(crate::api_weather::put_source))
         .route("/ws", get(ws_upgrade))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth))
@@ -557,6 +562,7 @@ pub fn required_role(method: &axum::http::Method, path: &str) -> Option<Role> {
         | ["timers"]
         | ["security"]
         | ["weather"]
+        | ["usage"]
             if get =>
         {
             Some(Role::Guest)

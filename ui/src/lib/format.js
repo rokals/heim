@@ -71,6 +71,7 @@ export function iconFor(entity) {
   if (entity.domain === 'switch') return 'plug';
   if (entity.domain === 'siren') return 'siren';
   if (entity.integration === 'system') return 'chip';
+  if (kind === 'usage') return 'bolt';
   if (kind === 'weather') return 'cloud';
   if (kind === 'wind') return 'wind';
   if (kind === 'temperature') return 'thermo';

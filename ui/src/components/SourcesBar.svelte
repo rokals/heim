@@ -4,6 +4,7 @@
   import { home } from '../lib/store.svelte.js';
   import { bannerAlerts, conditionName, temp } from '../lib/weather.js';
   import Icon from './Icon.svelte';
+  import { houseNow, power } from '../lib/usage.js';
   import SkyIcon from './weather/SkyIcon.svelte';
 
   const KEY = 'heim_alerts_closed';
@@ -30,6 +31,7 @@
   const w = $derived(home.weather);
   const alerts = $derived(bannerAlerts(w, home.now).filter((a) => !(mark(a) in closed)));
   const sky = $derived(w?.shortcut && w.now?.temperature != null ? w.now : null);
+  const house = $derived(home.usage?.shortcut ? houseNow(home.usage, home.entities).home : null);
 </script>
 
 {#each alerts.slice(0, 3) as a (a.id)}
@@ -42,13 +44,14 @@
   </div>
 {/each}
 
-{#if sky}
+{#if sky || house}
   <nav class="chips" aria-label={tr("Raccourcis")}>
-    <a href="#meteo" aria-label={tr("Météo : {t}, {c}", { t: temp(sky.temperature, w.units), c: conditionName(sky.condition, sky.day) })}>
+    {#if sky}<a href="#meteo" aria-label={tr("Météo : {t}, {c}", { t: temp(sky.temperature, w.units), c: conditionName(sky.condition, sky.day) })}>
       <SkyIcon condition={sky.condition ?? w.days?.[0]?.condition} day={sky.day} size={26} />
       <strong class="num">{temp(sky.temperature, w.units)}</strong>
       <span>{conditionName(sky.condition, sky.day)}</span>
-    </a>
+    </a>{/if}
+    {#if house}<a href="#energie" aria-label={tr("Électricité : {v}", { v: power(house.v, house.unit) })}><Icon name="bolt" size={20} /><strong class="num">{power(house.v, house.unit)}</strong></a>{/if}
   </nav>
 {/if}
 

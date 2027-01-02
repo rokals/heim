@@ -4,7 +4,9 @@
   import { tr } from '../../lib/i18n.js';
   import { home } from '../../lib/store.svelte.js';
   import Icon from '../Icon.svelte';
+  import SourceUsage from './SourceUsage.svelte';
   import SourceWeather from './SourceWeather.svelte';
+  import { linesOf } from '../../lib/usage.js';
 
   let { detail = '', onnavigate } = $props();
 
@@ -12,11 +14,17 @@
   const weatherHint = $derived(
     !w ? '' : !w.located ? tr("Indiquez d'abord où est la maison") : w.source?.name || (w.measured?.length ? tr("Votre station") : w.has_source ? tr("En attente des prévisions…") : tr("Aucune source")),
   );
-  const ROWS = $derived([{ id: 'meteo', icon: 'cloud', label: tr("Météo"), hint: weatherHint }]);
+  const names = (topic) => linesOf(home.usage, topic).map((l) => l.name).join(', ');
+  const ROWS = $derived([
+    { id: 'meteo', icon: 'cloud', label: tr("Météo"), hint: weatherHint },
+    { id: 'electricite', icon: 'bolt', label: tr("Électricité"), hint: home.usage?.found ? tr("Un compteur reconnu vous attend") : names('energy') || tr("Compteur, panneaux, prises : rien encore") },
+  ]);
 </script>
 
 {#if detail === 'meteo'}
   <SourceWeather {onnavigate} />
+{:else if detail === 'electricite'}
+  <SourceUsage topic="energy" />
 {:else}
   <p class="muted">{tr("Choisissez d'où viennent les données. Heim s'occupe de la page, des tuiles et des alertes.")}</p>
   <ul>
