@@ -40,9 +40,9 @@ yaml_serde = "0.10"
 # Sauvegarde de Zigbee2MQTT (zip) reprise depuis Home Assistant ou un autre broker.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # QR codes des pages de plugins.
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
