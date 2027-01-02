@@ -42,6 +42,83 @@ const ICON_192: &[u8] = include_bytes!("../static/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../static/icon-512.png");
 const APPLE_ICON: &[u8] = include_bytes!("../static/apple-touch-icon.png");
 
+/// La page telle qu'elle est servie : avec son empreinte, et déjà compressée (trois fois plus
+/// légère : sur le Wi-Fi d'un petit Pi, c'est l'écran blanc qui dure).
+struct Page {
+    html: String,
+    gz: Vec<u8>,
+    id: String,
+}
+
+static PAGE: std::sync::LazyLock<Page> = std::sync::LazyLock::new(|| {
+    use sha2::Digest;
+    use std::io::Write;
+    let hash = sha2::Sha256::digest(INDEX_HTML.as_bytes());
+    let id: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let html = INDEX_HTML.replacen(
+        "<head>",
+        &format!("<head><meta name=\"heim-page\" content=\"{id}\" />"),
+        1,
+    );
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let gz = gz
+        .write_all(html.as_bytes())
+        .and_then(|()| gz.finish())
+        .unwrap_or_default();
+    Page { html, gz, id }
+});
+
+/// Heim ouvert par son adresse ou son nom à lui. Sur le réseau « Heim-XXXX », toutes les adresses
+/// mènent ici : le téléphone ne doit pas garder notre page à la place d'un autre site.
+fn own_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        _ => host,
+    };
+    let name = name.trim_matches(['[', ']']).to_ascii_lowercase();
+    name.parse::<std::net::IpAddr>().is_ok()
+        || !name.contains('.')
+        || name.ends_with(".local")
+        || name.ends_with(".ts.net")
+}
+
+/// `keep` : le téléphone garde la page et l'ouvre sans attendre la box. Elle compare son empreinte
+/// à celle de la box à chaque connexion, et se renouvelle toute seule.
+fn page(headers: &HeaderMap, keep: bool) -> Response {
+    let p = &*PAGE;
+    let etag = format!("\"{}\"", p.id);
+    let cache = if keep && own_host(headers) {
+        "private, max-age=2592000"
+    } else {
+        "no-store"
+    };
+    let has = |name: header::HeaderName, word: &str| {
+        headers
+            .get(name)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.contains(word))
+    };
+    let common = [
+        (header::CACHE_CONTROL, cache.to_string()),
+        (header::ETAG, etag.clone()),
+        (header::VARY, "Accept-Encoding".to_string()),
+    ];
+    if keep && has(header::IF_NONE_MATCH, &etag) {
+        return (StatusCode::NOT_MODIFIED, common).into_response();
+    }
+    if !p.gz.is_empty() && has(header::ACCEPT_ENCODING, "gzip") {
+        let kind = [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_ENCODING, "gzip"),
+        ];
+        return (common, kind, p.gz.as_slice()).into_response();
+    }
+    (common, Html(p.html.as_str())).into_response()
+}
+
 fn png(bytes: &'static [u8]) -> impl IntoResponse {
     (
         [
@@ -338,7 +415,7 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .layer(middleware::from_fn(translate_errors));
 
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(|h: HeaderMap| async move { page(&h, true) }))
         // L'application installable : manifeste, icônes, service worker (notifications push).
         .route(
             "/manifest.webmanifest",
@@ -367,7 +444,7 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .nest("/api", api)
         // Portail captif : sur le réseau « Heim-XXXX », toutes les adresses mènent à l'assistant
         // (c'est ce qui fait s'ouvrir la page toute seule sur le téléphone).
-        .fallback(get(|| async { Html(INDEX_HTML) }))
+        .fallback(get(|h: HeaderMap| async move { page(&h, false) }))
         .layer(middleware::from_fn(crate::websec::layer))
         .with_state(state)
 }
@@ -1017,7 +1094,7 @@ async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
                         app.core.screens.connected(&id, name.clone(), kind.map(|k| k.chars().take(40).collect()), caller.user.as_ref().map(|u| u.name.clone()));
                         screen_id = Some(id.clone());
                         target_id = app.core.notify.app_connected(&id, name, person);
-                        json!({ "type": "welcome", "target_id": target_id, "role": caller.role, "user": caller.user })
+                        json!({ "type": "welcome", "target_id": target_id, "role": caller.role, "user": caller.user, "page": PAGE.id })
                     }
                     Ok(ClientMsg::Command { entity_id, .. }) if !may_command(caller.role, &entity_id) => {
                         json!({ "type": "error", "entity_id": entity_id, "error": tr(lang, "réservé aux membres") })
@@ -1043,5 +1120,56 @@ async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
     }
     if let Some(id) = screen_id {
         app.core.screens.disconnected(&id);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn ask(host: &str, more: &[(header::HeaderName, &str)], keep: bool) -> Response {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, host.parse().unwrap());
+        for (k, v) in more {
+            h.insert(k.clone(), v.parse().unwrap());
+        }
+        page(&h, keep)
+    }
+
+    fn cache(r: &Response) -> &str {
+        r.headers()[header::CACHE_CONTROL].to_str().unwrap()
+    }
+
+    #[test]
+    fn page_is_kept_only_under_its_own_name() {
+        for host in [
+            "heim.local",
+            "heim.local:8090",
+            "192.168.1.20",
+            "[fe80::1]:8090",
+            "heim",
+            "box.tail1234.ts.net",
+        ] {
+            assert!(cache(&ask(host, &[], true)).contains("max-age"), "{host}");
+        }
+        // Le portail captif répond à la place d'autres sites.
+        assert_eq!(cache(&ask("example.com", &[], true)), "no-store");
+        assert_eq!(cache(&ask("heim.local", &[], false)), "no-store");
+    }
+
+    #[test]
+    fn page_is_light_and_known() {
+        let gz = ask("heim.local", &[(header::ACCEPT_ENCODING, "gzip, br")], true);
+        assert_eq!(gz.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(PAGE.gz.len() * 2 < PAGE.html.len());
+        assert!(PAGE.html.contains(&format!("content=\"{}\"", PAGE.id)));
+        // L'empreinte ajoutée ne change pas les scripts autorisés.
+        assert_eq!(
+            crate::websec::script_hashes(&PAGE.html),
+            crate::websec::script_hashes(INDEX_HTML)
+        );
+        let etag = gz.headers()[header::ETAG].to_str().unwrap().to_string();
+        let again = ask("heim.local", &[(header::IF_NONE_MATCH, &etag)], true);
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     }
 }

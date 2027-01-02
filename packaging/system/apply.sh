@@ -55,6 +55,17 @@ install -m 755 "$S/heim-security" /usr/local/lib/heim/heim-security
 /usr/local/lib/heim/heim-security "$S/heim-security-updates.conf" \
   || echo "Correctifs de sécurité du système non installés (voir ci-dessus)" >&2
 
+# 0.30.3 : le Wi-Fi de la box ne s'endort plus. Tout de suite, sans couper la connexion, puis à
+# chaque démarrage par NetworkManager.
+install -d /etc/NetworkManager/conf.d
+install -m 644 "$S/heim-wifi.conf" /etc/NetworkManager/conf.d/heim-wifi.conf
+if command -v iw >/dev/null 2>&1; then
+  for w in /sys/class/net/*/wireless; do
+    [ -e "$w" ] || continue
+    iw dev "$(basename "$(dirname "$w")")" set power_save off 2>/dev/null || true
+  done
+fi
+
 # Changements propres à une version : ajoutez-les ici, protégés pour pouvoir repasser.
 # (exemple : command -v wg >/dev/null || apt-get install -y wireguard-tools)
 echo "ok"

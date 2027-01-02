@@ -4,7 +4,7 @@
   // prend chaque morceau. Relevé toutes les 5 s, seulement pendant que la page est ouverte.
   import { onDestroy, onMount } from 'svelte';
   import Gauge from '../Gauge.svelte';
-  import { api } from '../../lib/store.svelte.js';
+  import { api, home } from '../../lib/store.svelte.js';
   import { COLORS } from '../../lib/tiles.js';
 
   let p = $state(null);
@@ -34,6 +34,10 @@
           p.temperature != null && { id: 'temp', label: tr("Température"), pct: ((p.temperature - 20) / 70) * 100, temp: p.temperature, text: `${Math.round(p.temperature)}°`, sub: tr("processeur") },
         ].filter(Boolean),
   );
+  // Temps d'ouverture de l'appli sur cet appareil : ce que la box ne voit pas.
+  const HOW = { start: tr("Ouverture"), back: tr("Retour sur l'appli"), lost: tr("Coupure") };
+  const secs = (ms) => tr("{v} s", { v: (ms / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) });
+  const when = (at) => new Date(at).toLocaleString(locale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const totalProc = $derived(p?.processes?.reduce((a, x) => a + x.memory, 0) ?? 0);
 </script>
 
@@ -67,6 +71,19 @@
     <p class="muted small">
       {tr("Ces mesures existent aussi comme appareil « Box Heim » : ajoutez-les en tuiles (filtre puce dans Ajouter une tuile), en courbes ou dans un automatisme.")}
     </p>
+  {/if}
+
+  {#if home.delays.length}
+    <h3>{tr("Connexion de cet appareil")}</h3>
+    <ul class="procs">
+      {#each home.delays.slice(0, 10) as d (d.at)}
+        <li>
+          <span class="name">{HOW[d.how] ?? d.how}</span>
+          <span class="v">{when(d.at)}{d.tries > 1 ? ' · ' + tr("{n} essais", { n: d.tries }) : ''}</span>
+          <span class="v num">{secs(d.ms)}</span>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </section>
 

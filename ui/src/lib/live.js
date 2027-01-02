@@ -38,3 +38,18 @@ export function mergeStates(entities, list, touched, since) {
     else if (e.state) current.state = { ...current.state, ...e.state };
   }
 }
+
+/** Durée laissée à chaque essai (ms) : courte d'abord, plus longue si la liaison est lente. */
+export function patience(tries) {
+  return [1200, 1800, 3000, 5000][tries] ?? 9000;
+}
+
+/** Attente avant l'essai suivant quand la box refuse (elle redémarre, sans doute). */
+export function pause(tries) {
+  return Math.min(300 * 2 ** tries, 8000);
+}
+
+/** Recharger la page est un dernier recours : au plus une fois toutes les trois minutes. */
+export function mayReload(now, last) {
+  return !(last > 0) || now - last > 180_000 || now < last;
+}

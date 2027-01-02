@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alreadyThere, explicit, mergeStates, repeatable } from './live.js';
+import { alreadyThere, explicit, mayReload, mergeStates, patience, pause, repeatable } from './live.js';
 
 test('basculer : l’inverse de ce qui est affiché', () => {
   assert.equal(explicit('light.a', 'toggle', { value: 'on' }), 'turn_off');
@@ -37,4 +37,19 @@ test('une réponse en retard n’écrase pas un changement plus récent', () => 
   assert.equal(entities['light.a'].state.value, 'off');
   assert.equal(entities['light.b'].state.last_seen, 2);
   assert.equal(entities['light.c'].state.value, 'on');
+});
+
+test('les essais sont courts puis plus patients, sans jamais s’arrêter', () => {
+  assert.equal(patience(0), 1200);
+  assert.ok(patience(3) > patience(1));
+  assert.equal(patience(50), 9000);
+  assert.equal(pause(0), 300);
+  assert.equal(pause(50), 8000);
+});
+
+test('jamais deux rechargements de suite', () => {
+  assert.ok(mayReload(1_000_000, 0));
+  assert.ok(mayReload(1_000_000, NaN));
+  assert.ok(!mayReload(1_000_000, 950_000));
+  assert.ok(mayReload(1_000_000, 700_000));
 });

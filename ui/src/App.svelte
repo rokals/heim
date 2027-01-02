@@ -119,14 +119,13 @@
   const tab = $derived(route.tab);
   let code = $state('');
 
-  // Connexion perdue : après 1,5 s (pas de clignotement pour une micro-coupure), la page se
-  // grise et ne prend plus les clics, jusqu'au retour de Heim.
-  let lostAt = $state(null);
-  $effect(() => {
-    if (home.connected || !home.loaded || home.needLogin || home.needToken) lostAt = null;
-    else if (lostAt === null) lostAt = Date.now();
-  });
-  const offline = $derived(lostAt !== null && home.now - lostAt > 1500);
+  // Connexion perdue : d'abord un petit mot discret (après 1,5 s, pas de clignotement), la maison
+  // reste là et les appuis partent dès le retour. Si la box reste muette, la page se grise.
+  const away = $derived(
+    home.connected || !home.loaded || home.needLogin || home.needToken || home.lostAt === null ? 0 : home.now - home.lostAt,
+  );
+  const waiting = $derived(away > 1500 && away <= 15_000);
+  const offline = $derived(away > 15_000);
 
   // Au démarrage, tant que la box n'a pas répondu : un écran d'attente plutôt qu'une page
   // vide ; au bout de 4 s, l'explication et un bouton.
@@ -225,6 +224,10 @@
   </div>
 {/if}
 
+{#if waiting}
+  <div class="again" role="status"><span class="dot" aria-hidden="true"></span>{tr("Reconnexion…")}</div>
+{/if}
+
 {#if offline}
   <div class="veil" role="alertdialog" aria-live="assertive" aria-label={tr("Connexion perdue")}>
     <div class="lost">
@@ -317,6 +320,30 @@
       opacity: 0.2;
       transform: scale(0.6);
     }
+  }
+
+  .again {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 12px);
+    left: 50%;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 16px;
+    border-radius: 99px;
+    background: var(--surface);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+    color: var(--muted);
+    font-size: 15px;
+    transform: translateX(-50%);
+    animation: fade 0.3s ease;
+    pointer-events: none;
+  }
+
+  .again .dot {
+    width: 9px;
+    height: 9px;
   }
 
   .veil {

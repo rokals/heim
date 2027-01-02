@@ -3,6 +3,12 @@
 // translate every value, then add it to LANGS and DICTS in ../i18n.js.
 
 export default {
+  "Reconnexion…": "Reconnecting…",
+  "Retour sur l'appli": "Back to the app",
+  "Coupure": "Dropout",
+  "{v} s": "{v} s",
+  "Connexion de cet appareil": "This device’s connection",
+  "{n} essais": "{n} attempts",
   // App.svelte
   "Accueil": "Home",
   "Appareils": "Devices",

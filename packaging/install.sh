@@ -53,7 +53,7 @@ install -d -o heim -g heim -m 700 /var/lib/heim
 install -d /usr/local/lib/heim /etc/polkit-1/rules.d /etc/NetworkManager/dnsmasq-shared.d
 systemctl stop heim.service 2>/dev/null || true
 install -m 755 -o heim -g heim "$TMP/$ASSET" /opt/heim/heim
-for f in heim.service heim-guard 50-heim.rules heim-captive.conf zigbee2mqtt.service heim-system heim-system.service heim-system.path heim-journald.conf heim-security heim-security-updates.conf; do
+for f in heim.service heim-guard 50-heim.rules heim-captive.conf zigbee2mqtt.service heim-system heim-system.service heim-system.path heim-journald.conf heim-security heim-security-updates.conf heim-wifi.conf; do
   curl -fsSL -o "$TMP/$f" "$RAW/$f"
 done
 install -m 755 "$TMP/heim-guard" /usr/local/lib/heim/heim-guard
@@ -67,6 +67,8 @@ echo "$REPO" > /etc/heim/repo
 install -m 644 "$TMP/heim.service" /etc/systemd/system/heim.service
 install -m 644 "$TMP/50-heim.rules" /etc/polkit-1/rules.d/50-heim.rules
 install -m 644 "$TMP/heim-captive.conf" /etc/NetworkManager/dnsmasq-shared.d/heim-captive.conf
+install -d /etc/NetworkManager/conf.d
+install -m 644 "$TMP/heim-wifi.conf" /etc/NetworkManager/conf.d/heim-wifi.conf
 
 # Les réglages propres à cette machine vont dans un complément (heim.service.d) : les mises à
 # jour des fichiers système peuvent remplacer heim.service sans les perdre.

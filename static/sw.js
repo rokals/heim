@@ -5,8 +5,6 @@
 
 const SHELL = 'heim-shell-v1';
 const FILES = ['/', '/manifest.webmanifest', '/icon-192.png', '/apple-touch-icon.png'];
-// Au-delà, on ouvre la copie gardée (la page la plus récente sera prise la fois suivante).
-const WAIT_MS = 3500;
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -33,23 +31,26 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api')) return;
   if (req.mode === 'navigate') {
-    event.respondWith(page(req));
+    event.respondWith(page(req, event));
   } else if (FILES.includes(url.pathname)) {
     event.respondWith(caches.match(url.pathname).then((hit) => hit || fetch(req)));
   }
 });
 
-/** La page : la box d'abord ; si elle tarde ou ne répond pas, la copie gardée. */
-async function page(req) {
+/**
+ * La page : la copie gardée, tout de suite ; la box la renouvelle derrière. Une page dépassée
+ * s'en rend compte à la connexion et se recharge (voir `newPage`).
+ */
+async function page(req, event) {
   const cache = await caches.open(SHELL);
-  const network = fetch(req).then((res) => {
-    if (res.ok) cache.put('/', res.clone()).catch(() => {});
+  const network = fetch(req).then(async (res) => {
+    if (res.ok) await cache.put('/', res.clone()).catch(() => {});
     return res;
   });
   const saved = await cache.match('/');
   if (!saved) return network;
-  const late = new Promise((resolve) => setTimeout(() => resolve(saved), WAIT_MS));
-  return Promise.race([network.catch(() => saved), late]);
+  event.waitUntil(network.catch(() => {}));
+  return saved;
 }
 
 self.addEventListener('push', (event) => {

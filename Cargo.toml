@@ -1,6 +1,6 @@
 [package]
 name = "heim"
-version = "0.30.2"
+version = "0.30.3"
 edition = "2024"
 license = "Apache-2.0"
 description = "Heim - noyau domotique léger en Rust (cible : Raspberry Pi Zero 2 W, 512 Mo)"
@@ -28,6 +28,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["serde", "c
 futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 rumqttc = { version = "0.25.1", default-features = false }
+# La page envoyée compressée aux téléphones.
+flate2 = "1"
 # Les gabarits des appareils MQTT (Tasmota, ESPHome, Shelly…), écrits pour Home Assistant.
 minijinja = { version = "3", default-features = false, features = ["builtins", "serde", "adjacent_loop_items", "fuel", "std_collections", "json"] }
 minijinja-contrib = { version = "3", default-features = false, features = ["pycompat"] }

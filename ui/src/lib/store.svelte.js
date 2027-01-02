@@ -1,6 +1,6 @@
 import { tr, currentLang, hasStoredLang, setLang } from './i18n.js';
 import { roomNames } from './house.js';
-import { alreadyThere, explicit, mergeStates, repeatable } from './live.js';
+import { alreadyThere, explicit, mergeStates, mayReload, patience, pause, repeatable } from './live.js';
 
 // État partagé de l'interface : la liste des entités tenue à jour par le WebSocket,
 // plus quelques utilitaires pour appeler l'API.
@@ -9,6 +9,9 @@ const KEY_TOKEN = 'heim_token';
 const KEY_DEVICE = 'heim_device';
 const KEY_DEVICE_NAME = 'heim_device_name';
 const KEY_BOARD = 'heim_board';
+const KEY_LAST = 'heim_last';
+const KEY_DELAYS = 'heim_delays';
+const KEY_RELOAD = 'heim_reload';
 const PENDING_MS = 15_000;
 /** Heim accuse réception d'un ordre tout de suite : au-delà, la connexion est morte. */
 const ACK_MS = 2500;
@@ -30,6 +33,10 @@ export const home = $state({
   /** La box ne répond pas (Wi-Fi qui tarde, box qui redémarre). */
   unreachable: false,
   connected: false,
+  /** Depuis quand on essaie de (re)joindre la box, ou null. */
+  lostAt: Date.now(),
+  /** Les dernières ouvertures et reprises : { at, how, ms, tries } (Réglages > Système). */
+  delays: [],
   needToken: false,
   /** Écran de connexion : la liste des prénoms */
   needLogin: false,
@@ -121,15 +128,31 @@ export function toast(text, kind = 'info') {
   }, 4500);
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
+// Lectures de fond en route : abandonnées quand la connexion est refaite. Sur une connexion
+// morte, elles bloqueraient les suivantes (le navigateur n'en garde que six par box).
+const flying = new Set();
+
+/** Une lecture de fond : vite, ou rien. Un second essai part sur une connexion neuve. */
+async function quick(path) {
+  try {
+    return await api(path, { ms: 4000, background: true });
+  } catch (e) {
+    if (!e.offline || !home.connected) throw e;
+    return api(path, { ms: 8000, background: true });
+  }
+}
+
+export async function api(path, { method = 'GET', body, ms = 15_000, background = false } = {}) {
   // Les messages du Pi (erreurs…) arrivent dans la langue de l'interface.
   const headers = { 'X-Heim-Lang': currentLang() };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
   // Un Wi-Fi qui tarde ne doit pas laisser une requête pendre indéfiniment.
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  if (background) flying.add(ctrl);
   let res;
+  let data;
   try {
     res = await fetch('/api' + path, {
       method,
@@ -137,18 +160,26 @@ export async function api(path, { method = 'GET', body } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: ctrl.signal,
     });
+    // Le corps aussi peut rester en route.
+    if (res.status !== 204 && res.status !== 401) {
+      data = await res.json().catch((e) => {
+        if (ctrl.signal.aborted) throw e;
+        return null;
+      });
+    }
   } catch {
     const err = new Error(tr("Heim ne répond pas"));
     err.offline = true;
     throw err;
   } finally {
     clearTimeout(timer);
+    flying.delete(ctrl);
   }
+  if (res.status === 401 && path.startsWith('/auth/login')) data = await res.json().catch(() => null);
   if (res.status === 401 && !path.startsWith('/auth/login')) {
     await needAuth();
     throw new Error(tr("Connexion requise"));
   }
-  const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
     const err = new Error(data?.error || tr("Erreur {status}", { status: res.status }));
     // Certaines réponses en disent plus (alarme : quels capteurs sont ouverts).
@@ -156,13 +187,14 @@ export async function api(path, { method = 'GET', body } = {}) {
     err.data = data;
     throw err;
   }
-  return data;
+  return data ?? null;
 }
 
 /** 401 : écran de connexion (comptes) ou code d'accès (HEIM_TOKEN sans compte). */
 async function needAuth() {
+  forget();
   try {
-    const st = await fetch('/api/auth/status').then((r) => r.json());
+    const st = await fetch('/api/auth/status', { signal: AbortSignal.timeout(5000) }).then((r) => r.json());
     // Premier passage sur cet appareil : la langue de la maison plutôt que celle du navigateur.
     if (!hasStoredLang() && st.lang) setLang(st.lang);
     if (st.open) home.needToken = true;
@@ -175,9 +207,9 @@ async function needAuth() {
   }
 }
 
-export async function loadMe() {
+export async function loadMe(ms = 8000) {
   try {
-    home.me = await api('/auth/me');
+    home.me = await api('/auth/me', { ms, background: true });
     home.needLogin = false;
     home.unreachable = false;
     return true;
@@ -201,10 +233,9 @@ export async function logout() {
     /* déjà déconnecté */
   }
   home.me = null;
-  if (ws) {
-    ws.onclose = null;
-    ws.close();
-  }
+  attempt++;
+  clearTimeout(retryTimer);
+  drop();
   home.connected = false;
   await needAuth();
 }
@@ -226,8 +257,9 @@ export function setToken(value) {
 }
 
 let ws;
-let retry = 1000;
 let retryTimer;
+// Essais depuis que la connexion est perdue.
+let tries = 0;
 let attempt = 0;
 
 // Le fil des nouvelles : entité → numéro du dernier changement reçu en direct.
@@ -237,11 +269,13 @@ let touched = {};
 const unacked = {};
 // Ordres partis dans le vide, à renvoyer dès la connexion revenue : entité → { action, extra, timer }.
 const lost = {};
+// La mesure en cours : d'où l'on part et depuis quand.
+let trip = { how: 'start', from: 0 };
 
 /** Premier démarrage : faut-il l'assistant ? (route publique) */
 export async function loadSetup() {
   try {
-    const st = await fetch('/api/setup', { headers: { 'X-Heim-Lang': currentLang() } }).then((r) => r.json());
+    const st = await fetch('/api/setup', { headers: { 'X-Heim-Lang': currentLang() }, signal: AbortSignal.timeout(patience(tries)) }).then((r) => r.json());
     home.setup = st.needed ? st : null;
     return st;
   } catch {
@@ -251,43 +285,72 @@ export async function loadSetup() {
 }
 
 /**
- * `again` : on était connecté il y a un instant. On rouvre tout de suite, sans requête d'abord :
- * après une veille, le navigateur réutilise des connexions mortes et attend pour rien.
+ * Rejoint la box. Une connexion bloquée ne dit rien : chaque essai a une durée, puis un autre
+ * part. Sans fin, jusqu'à ce que la box réponde ou demande de se connecter.
  */
-export async function connect({ again = false } = {}) {
+export async function connect() {
   clearTimeout(retryTimer);
   const mine = ++attempt;
-  let ok = again && home.loaded;
-  if (!ok) {
-    if (home.setup === null && !home.loaded) await loadSetup();
-    ok = await loadMe();
+  home.lostAt ??= Date.now();
+  for (const c of flying) c.abort();
+  drop();
+  if (!home.loaded) {
+    // Première ouverture sur cet appareil : qui est-on, et faut-il l'assistant ?
+    const [, ok] = await Promise.all([home.setup === null ? loadSetup() : null, loadMe(patience(tries))]);
     // Une tentative plus récente est en route : elle seule compte.
     if (mine !== attempt) return;
+    if (!ok) return again();
   }
-  if (!ok) {
-    // Box injoignable (Wi-Fi qui tarde, box qui redémarre) : on réessaie, sans fin.
-    // Refus d'accès : l'écran de connexion prend la main, pas de nouvel essai.
-    if (home.unreachable && !home.needLogin && !home.needToken) {
-      retryTimer = setTimeout(connect, retry);
-      retry = Math.min(retry * 2, 10_000);
-    }
+  openSocket();
+}
+
+/** Nouvel essai, sauf si l'écran de connexion a pris la main. */
+function again(wait = 300) {
+  drop();
+  home.connected = false;
+  home.lostAt ??= Date.now();
+  tries++;
+  if (home.needLogin || home.needToken) return;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, wait);
+  rescue();
+}
+
+/**
+ * La box répond à une simple question, mais la connexion directe ne s'ouvre toujours pas : la page
+ * elle-même est coincée. On la recharge, ce qui revient à fermer et rouvrir l'appli. Jamais si la
+ * box est muette (l'écran resterait blanc), ni deux fois de suite.
+ */
+async function rescue() {
+  if (tries < 3 || !home.lostAt || Date.now() - home.lostAt < 5000) return;
+  if (document.visibilityState !== 'visible' || !mayReload(Date.now(), Number(storage(KEY_RELOAD)))) return;
+  try {
+    const res = await fetch('/api/auth/status', { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+    if (!res.ok || home.connected) return;
+  } catch {
     return;
   }
-  drop();
+  storage(KEY_RELOAD, String(Date.now()));
+  location.reload();
+}
+
+function openSocket() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const query = token ? '?token=' + encodeURIComponent(token) : '';
   ws = new WebSocket(`${proto}://${location.host}/api/ws${query}`);
   lastMessage = Date.now();
+  // Ouverte ne suffit pas : on attend les états, premier message de la box.
+  let spoke = false;
+  const deadline = setTimeout(() => !spoke && again(), patience(tries));
   ws.onopen = () => {
-    retry = 1000;
-    lastMessage = Date.now();
-    home.connected = true;
     ws.send(JSON.stringify({ type: 'hello', target_id: deviceId(), name: deviceLabel(), kind: deviceKind(), lang: currentLang() }));
     for (const [id, o] of Object.entries(lost)) {
       clearTimeout(o.timer);
       delete lost[id];
       send(id, o.action, o.extra);
     }
+    loadMe();
+    if (!home.setup) loadSetup();
     refreshIntegrations();
     loadBoards();
     loadScreen();
@@ -300,55 +363,58 @@ export async function connect({ again = false } = {}) {
     if (isMember()) loadPairing();
   };
   ws.onclose = () => {
-    home.connected = false;
-    // Un refus d'accès ressemble à une simple coupure : on vérifie avant de réessayer.
-    api('/auth/me')
-      .then(() => {
-        retryTimer = setTimeout(connect, retry);
-        retry = Math.min(retry * 2, 15_000);
-      })
-      .catch(() => {
-        if (!home.needToken && !home.needLogin) {
-          retryTimer = setTimeout(connect, retry);
-          retry = Math.min(retry * 2, 15_000);
-        }
-      });
+    clearTimeout(deadline);
+    // Un refus d'accès ressemble à une simple coupure : on vérifie, sans attendre la réponse.
+    if (!spoke) loadMe(4000);
+    again(pause(tries));
   };
   ws.onmessage = (msg) => {
     lastMessage = Date.now();
     handle(JSON.parse(msg.data));
+    if (spoke) return;
+    spoke = true;
+    clearTimeout(deadline);
+    arrived();
   };
+}
+
+/** Les états sont là : tout est à jour. */
+function arrived() {
+  home.connected = true;
+  home.unreachable = false;
+  home.lostAt = null;
+  if (trip) {
+    const ms = Math.round(performance.now() - trip.from);
+    home.delays = [{ at: Date.now(), how: trip.how, ms, tries: tries + 1 }, ...home.delays].slice(0, 20);
+    storage(KEY_DELAYS, JSON.stringify(home.delays));
+  }
+  trip = null;
+  tries = 0;
 }
 
 /** Lâche la connexion en cours. Ce qu'elle dirait encore ne compte plus. */
 function drop() {
   if (!ws) return;
-  ws.onopen = ws.onclose = ws.onmessage = null;
+  ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null;
   ws.close();
   ws = null;
 }
 
-/** La connexion ne répond plus : on en ouvre une autre sans attendre. */
-function reconnect() {
-  drop();
+/** La connexion ne répond plus, ou l'appli revient : on repart à neuf, tout de suite. */
+function reconnect(how = 'lost') {
+  trip ??= { how, from: performance.now() };
   home.connected = false;
-  retry = 1000;
-  connect({ again: true });
+  home.lostAt = Date.now();
+  tries = 0;
+  connect();
 }
 
 // Un Pi débranché ne ferme pas proprement la connexion : sans nouvelles depuis 25 s malgré
 // un ping toutes les 10 s, on la considère perdue.
 let lastMessage = Date.now();
 setInterval(() => {
-  if (!ws || ws.readyState > WebSocket.OPEN) return;
-  if (Date.now() - lastMessage > 25_000) {
-    drop();
-    home.connected = false;
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, 1000);
-    return;
-  }
-  if (ws.readyState !== WebSocket.OPEN) return;
+  if (!home.connected || ws?.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - lastMessage > 25_000) return reconnect();
   try {
     ws.send(JSON.stringify({ type: 'ping' }));
   } catch {
@@ -411,6 +477,7 @@ function handle(ev) {
     }
     case 'welcome':
       home.targetId = ev.target_id;
+      if (ev.page) newPage(ev.page);
       break;
     case 'push_expired':
       break;
@@ -478,7 +545,7 @@ function handle(ev) {
 
 export async function refreshIntegrations() {
   try {
-    home.integrations = await api('/integrations');
+    home.integrations = await quick('/integrations');
   } catch {
     /* pas grave : les événements suivants rempliront la liste */
   }
@@ -494,8 +561,21 @@ export function command(entityId, action, extra = {}) {
   acked(entityId);
   if (lost[entityId]) clearTimeout(lost[entityId].timer);
   delete lost[entityId];
-  if (ws?.readyState === WebSocket.OPEN) send(entityId, action, extra);
-  else post(entityId, action, extra);
+  if (ws?.readyState === WebSocket.OPEN) return send(entityId, action, extra);
+  // Pendant la reconnexion : l'ordre part dès que la box est là.
+  keep(entityId, action, extra);
+  if (!home.lostAt) reconnect();
+}
+
+/** Garde un ordre quelques secondes, le temps de retrouver la box. */
+function keep(entityId, action, extra) {
+  const timer = setTimeout(() => {
+    // Trop tard : un ordre ne part jamais longtemps après l'appui.
+    delete lost[entityId];
+    clearPending(entityId);
+    toast(tr("Heim ne répond pas"), 'alert');
+  }, 8000);
+  lost[entityId] = { action, extra, timer };
 }
 
 function send(entityId, action, extra) {
@@ -504,15 +584,8 @@ function send(entityId, action, extra) {
     // Parti dans le vide (téléphone qui sort de veille, Wi-Fi changé) : on reprend une vraie
     // connexion, et on renvoie l'ordre s'il est sans risque.
     delete unacked[entityId];
-    const timer = setTimeout(() => {
-      // Trop tard : un ordre ne part jamais longtemps après l'appui.
-      delete lost[entityId];
-      clearPending(entityId);
-      toast(tr("Heim ne répond pas"), 'alert');
-    }, 8000);
-    if (repeatable(entityId, action)) lost[entityId] = { action, extra, timer };
+    if (repeatable(entityId, action)) keep(entityId, action, extra);
     else {
-      clearTimeout(timer);
       clearPending(entityId);
       toast(tr("Heim ne répond pas"), 'alert');
     }
@@ -523,17 +596,6 @@ function send(entityId, action, extra) {
 function acked(entityId) {
   clearTimeout(unacked[entityId]);
   delete unacked[entityId];
-}
-
-function post(entityId, action, extra) {
-  api(`/entities/${entityId}/command`, { method: 'POST', body: { action, ...extra } })
-    .then((r) => {
-      if (alreadyThere(home.entities[entityId]?.state, r?.target ?? r)) clearPending(entityId);
-    })
-    .catch((e) => {
-      clearPending(entityId);
-      toast(e.message, 'alert');
-    });
 }
 
 /**
@@ -567,7 +629,7 @@ export async function turnOnFor(entityId, minutes) {
 
 export async function loadBoards() {
   try {
-    home.boards = await api('/dashboards');
+    home.boards = await quick('/dashboards');
   } catch {
     /* ancien Heim : rien */
   }
@@ -636,15 +698,15 @@ export async function saveBoards(boards) {
 
 export async function loadScreen() {
   try {
-    home.screen = await api(`/screens/${encodeURIComponent(deviceId())}/config`);
-  } catch {
-    home.screen = null;
+    home.screen = await quick(`/screens/${encodeURIComponent(deviceId())}/config`);
+  } catch (e) {
+    if (!e.offline) home.screen = null;
   }
 }
 
 export async function loadLook() {
   try {
-    home.look = await api('/appearance');
+    home.look = await quick('/appearance');
   } catch {
     /* ancien Heim */
   }
@@ -661,7 +723,7 @@ export async function saveMyLook(look) {
 
 export async function loadSun() {
   try {
-    home.sun = await api('/sun');
+    home.sun = await quick('/sun');
   } catch {
     /* rien */
   }
@@ -674,7 +736,7 @@ export function hiddenTabs() {
 
 export async function loadLayout() {
   try {
-    home.layout = await api('/settings/home');
+    home.layout = await quick('/settings/home');
   } catch {
     /* pas de maison décrite */
   }
@@ -694,7 +756,7 @@ export function homeRooms() {
 
 export async function loadSecurity() {
   try {
-    home.security = await api('/security');
+    home.security = await quick('/security');
   } catch {
     /* alarme indisponible : la carte ne s'affiche pas */
   }
@@ -709,7 +771,7 @@ function loadSecuritySoon() {
 
 export async function loadPairing() {
   try {
-    home.pairing = await api('/zigbee/pairing');
+    home.pairing = await quick('/zigbee/pairing');
   } catch {
     /* pas de Zigbee */
   }
@@ -729,7 +791,7 @@ function loadAutomationsSoon() {
 
 export async function loadAutomations() {
   try {
-    home.automations = await api('/automations');
+    home.automations = await quick('/automations');
   } catch {
     /* rien */
   }
@@ -742,43 +804,103 @@ export async function loadAutomations() {
 export async function refreshEntities() {
   try {
     const since = seq;
-    mergeStates(home.entities, await api('/entities'), touched, since);
+    mergeStates(home.entities, await quick('/entities'), touched, since);
   } catch {
     /* réessai au prochain tour */
   }
 }
 
+let tick = Date.now();
 setInterval(() => {
-  home.now = Date.now();
+  const gap = Date.now() - tick;
+  tick = home.now = Date.now();
+  // L'horloge a sauté : l'appli était en pause, même si le téléphone ne l'a pas dit.
+  if (gap > 4000 && document.visibilityState === 'visible') back();
 }, 500);
 
-// Téléphone déverrouillé, appli revenue au premier plan, Wi-Fi retrouvé. La connexion d'avant la
-// veille a souvent l'air ouverte alors qu'elle est morte : les boutons montreraient l'état d'avant.
+// Retour sur l'appli. Pendant qu'elle était en pause, le téléphone a coupé ses connexions sans le
+// dire : elles ont l'air ouvertes, et tout ce qu'on y envoie se perd. On n'essaie même pas de
+// savoir : une connexion neuve coûte moins d'une seconde.
+let hiddenAt = null;
+let backAt = 0;
+function back() {
+  if (home.needLogin || home.needToken || Date.now() - backAt < 1500) return;
+  backAt = Date.now();
+  reconnect('back');
+}
+
 if (typeof document !== 'undefined') {
-  let probe;
-  const now = () => {
-    if (home.needLogin || home.needToken) return;
-    if (!home.connected || ws?.readyState !== WebSocket.OPEN) return reconnect();
-    const asked = Date.now();
-    try {
-      ws.send(JSON.stringify({ type: 'ping' }));
-    } catch {
-      return reconnect();
-    }
-    clearTimeout(probe);
-    probe = setTimeout(() => {
-      if (lastMessage < asked) reconnect();
-    }, 1500);
-    refreshEntities();
+  const show = () => {
+    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (away > 2000 || !home.connected) back();
   };
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && now());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') return show();
+    hiddenAt = Date.now();
+    remember();
+  });
   // iPhone : l'appli rouverte telle quelle.
-  addEventListener('pageshow', (e) => e.persisted && now());
-  addEventListener('online', now);
+  addEventListener('pageshow', (e) => e.persisted && back());
+  addEventListener('pagehide', remember);
+  addEventListener('online', back);
+}
+
+// ---- La maison telle qu'on l'a vue en dernier -------------------------------------------
+// Affichée dès l'ouverture, le temps de joindre la box. Reste sur cet appareil, effacée à la
+// déconnexion.
+
+const KEPT = ['me', 'boards', 'look', 'layout', 'screen', 'sun'];
+
+function remember() {
+  if (!home.loaded || !home.me || home.needLogin || home.needToken || home.setup?.needed) return;
+  const kept = Object.fromEntries(KEPT.map((k) => [k, home[k]]));
+  storage(KEY_LAST, JSON.stringify({ v: 1, at: Date.now(), entities: Object.values(home.entities), ...kept }));
+}
+
+function forget() {
+  storage(KEY_LAST, null);
+  home.loaded = false;
+  home.entities = {};
+}
+
+try {
+  home.delays = JSON.parse(storage(KEY_DELAYS)) ?? [];
+  const last = JSON.parse(storage(KEY_LAST));
+  if (last?.v === 1 && last.boards && Date.now() - last.at < 30 * 86_400_000) {
+    for (const k of KEPT) if (last[k] !== undefined) home[k] = last[k];
+    home.entities = Object.fromEntries(last.entities.map((e) => [e.entity_id, e]));
+    home.loaded = true;
+  }
+} catch {
+  /* mémoire illisible : on ouvre comme la première fois */
+}
+
+// ---- Page gardée par le téléphone ------------------------------------------------------
+
+/** La box a une autre version de la page que celle gardée ici : on la prend, puis on recharge. */
+async function newPage(id) {
+  const mine = document.querySelector('meta[name="heim-page"]')?.content;
+  if (!mine || mine === id || sessionStorage.getItem('heim_page') === id) return;
+  try {
+    const res = await fetch('/', { cache: 'reload', signal: AbortSignal.timeout(20_000) });
+    const fresh = res.clone();
+    if (!res.ok || !(await res.text()).includes(id)) return;
+    if (globalThis.isSecureContext && 'caches' in globalThis) await (await caches.open('heim-shell-v1')).put('/', fresh);
+    // Une seule fois par version : jamais de rechargement en boucle.
+    sessionStorage.setItem('heim_page', id);
+  } catch {
+    return;
+  }
+  remember();
+  location.reload();
 }
 
 setInterval(() => {
-  if (home.connected) refreshEntities();
+  if (!home.connected) return;
+  refreshEntities();
+  // L'iPhone peut fermer l'appli sans prévenir : on garde la maison au fur et à mesure.
+  remember();
 }, 60_000);
 
 // ---- Centre de notifications ----------------------------------------------------------
@@ -791,7 +913,7 @@ function loadCenterSoon() {
 
 export async function loadCenter() {
   try {
-    home.center = await api('/center');
+    home.center = await quick('/center');
   } catch {
     /* pas de compte encore, ou ancienne box : pas de cloche */
   }

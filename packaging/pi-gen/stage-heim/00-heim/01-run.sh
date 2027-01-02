@@ -21,6 +21,9 @@ install -m 644 files/50-heim.rules "${ROOTFS_DIR}/etc/polkit-1/rules.d/50-heim.r
 install -d "${ROOTFS_DIR}/etc/NetworkManager/dnsmasq-shared.d"
 install -m 644 files/heim-captive.conf "${ROOTFS_DIR}/etc/NetworkManager/dnsmasq-shared.d/heim-captive.conf"
 
+install -d "${ROOTFS_DIR}/etc/NetworkManager/conf.d"
+install -m 644 files/heim-wifi.conf "${ROOTFS_DIR}/etc/NetworkManager/conf.d/heim-wifi.conf"
+
 # Correctifs de sécurité Debian installés tout seuls (unattended-upgrades, voir 00-packages).
 install -m 755 files/heim-security "${ROOTFS_DIR}/usr/local/lib/heim/heim-security"
 install -m 644 files/heim-security-updates.conf "${ROOTFS_DIR}/etc/apt/apt.conf.d/52heim-security-updates"
