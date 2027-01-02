@@ -300,3 +300,121 @@ async fn everyone_leaving_arms_the_alarm() {
         heim::security::Phase::Armed
     );
 }
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn socket(c: &Client) -> Ws {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = (c.base.replace("http", "ws") + "/ws")
+        .into_client_request()
+        .unwrap();
+    if let Some(cookie) = &c.cookie {
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+    }
+    tokio_tungstenite::connect_async(req).await.unwrap().0
+}
+
+/// Les types de messages reçus pendant ce temps ; `None` à la fin si la connexion est fermée.
+async fn heard(ws: &mut Ws, ms: u64) -> Vec<Option<String>> {
+    use futures_util::StreamExt;
+    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let mut out = Vec::new();
+    while let Ok(msg) = tokio::time::timeout_at(end, ws.next()).await {
+        match msg {
+            Some(Ok(m)) if m.is_text() => {
+                let v: Value = serde_json::from_str(&m.into_text().unwrap()).unwrap();
+                out.push(v["type"].as_str().map(str::to_string));
+            }
+            Some(Ok(m)) if !m.is_close() => {}
+            _ => {
+                out.push(None);
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn house(name: &str) -> (Core, Client, Client) {
+    let core = Core::start(&config(&temp_dir(name))).unwrap();
+    let base = serve(core.clone()).await;
+    let mut admin = Client::new(&base);
+    let add = |n: &str, role: &str| json!({"name": n, "role": role, "password": "motdepasse-1"});
+    let login = |n: &str| json!({"name": n, "password": "motdepasse-1"});
+    let (s, v) = admin
+        .call("POST", "/users", Some(add("Alex", "admin")))
+        .await;
+    assert!(s < 300, "{v}");
+    admin.call("POST", "/auth/login", Some(login("Alex"))).await;
+    let (s, v) = admin
+        .call("POST", "/users", Some(add("Sam", "guest")))
+        .await;
+    assert!(s < 300, "{v}");
+    let mut guest = Client::new(&base);
+    let (s, v) = guest.call("POST", "/auth/login", Some(login("Sam"))).await;
+    assert!(s < 300, "{v}");
+    (core, admin, guest)
+}
+
+/// Supprimer un compte coupe aussi l'appli restée ouverte sur son téléphone.
+#[tokio::test]
+async fn a_deleted_account_loses_its_open_connection() {
+    use futures_util::SinkExt;
+    let (core, mut admin, guest) = house("revoked").await;
+    let lamp = "light.demo_salon";
+    wait_state(&core, lamp, "off").await;
+    let mut ws = socket(&guest).await;
+    heard(&mut ws, 200).await;
+    let (s, v) = admin.call("DELETE", "/users/sam", None).await;
+    assert!(s < 300, "{v}");
+    let order = json!({"type": "command", "entity_id": lamp, "action": "turn_on"});
+    let _ = ws.send(order.to_string().into()).await;
+    assert_eq!(heard(&mut ws, 1000).await.last(), Some(&None));
+    let e = core.registry.get(lamp).await.unwrap();
+    assert_eq!(e.state.unwrap().value, "off", "l'ordre a été suivi");
+}
+
+/// Un invité ne reçoit en direct ni le journal ni la vie du réseau ; les membres, si.
+#[tokio::test]
+async fn a_guest_hears_only_what_concerns_him() {
+    let (core, admin, guest) = house("hears").await;
+    let (mut a, mut g) = (socket(&admin).await, socket(&guest).await);
+    heard(&mut a, 200).await;
+    heard(&mut g, 200).await;
+    core.bus.publish(heim::bus::Event::Log {
+        kind: "system".into(),
+        message: "secret".into(),
+        entity_id: None,
+        actor: None,
+    });
+    core.bus.publish(heim::bus::Event::CenterChanged);
+    let log = Some("log".to_string());
+    let center = Some("center_changed".to_string());
+    let (a, g) = (heard(&mut a, 300).await, heard(&mut g, 300).await);
+    assert!(a.contains(&log) && a.contains(&center), "{a:?}");
+    assert!(!g.contains(&log) && g.contains(&center), "{g:?}");
+}
+
+/// Plusieurs lectures en une fois, avec les mêmes droits que séparément.
+#[tokio::test]
+async fn grouped_reads_keep_the_same_rights() {
+    let (_core, mut admin, mut guest) = house("batch").await;
+    let path = "/batch?/auth/me&/sun&/logbook&/rien&/users";
+    let (s, v) = guest.call("GET", path, None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["/auth/me"]["status"], 200);
+    assert_eq!(v["/logbook"]["status"], 403);
+    assert_eq!(v["/users"]["status"], 403);
+    assert_eq!(v["/rien"]["status"], 404);
+    let (_, v) = admin.call("GET", path, None).await;
+    assert_eq!(v["/logbook"]["status"], 200);
+    assert!(v["/users"]["body"].is_array(), "{v}");
+    // Personne : rien ne sort.
+    let mut nobody = Client::new(&admin.base);
+    let (s, _) = nobody.call("GET", path, None).await;
+    assert_eq!(s, 401);
+    let many = vec!["/sun"; 30].join("&");
+    let (s, _) = admin.call("GET", &format!("/batch?{many}"), None).await;
+    assert_eq!(s, 400);
+}

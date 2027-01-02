@@ -41,7 +41,7 @@ export function mergeStates(entities, list, touched, since) {
 
 /** Durée laissée à chaque essai (ms) : courte d'abord, plus longue si la liaison est lente. */
 export function patience(tries) {
-  return [1200, 1800, 3000, 5000][tries] ?? 9000;
+  return [1000, 1000, 1500, 2500, 5000][tries] ?? 9000;
 }
 
 /** Attente avant l'essai suivant quand la box refuse (elle redémarre, sans doute). */

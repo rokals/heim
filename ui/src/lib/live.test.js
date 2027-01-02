@@ -40,7 +40,7 @@ test('une réponse en retard n’écrase pas un changement plus récent', () => 
 });
 
 test('les essais sont courts puis plus patients, sans jamais s’arrêter', () => {
-  assert.equal(patience(0), 1200);
+  assert.equal(patience(0), 1000);
   assert.ok(patience(3) > patience(1));
   assert.equal(patience(50), 9000);
   assert.equal(pause(0), 300);

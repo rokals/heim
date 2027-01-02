@@ -9,7 +9,7 @@
 //! délai les détecteurs intérieurs sont ignorés, le temps de traverser l'entrée.
 //! L'état est rangé en base : un redémarrage ne désarme pas la maison.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -487,6 +487,7 @@ pub fn spawn(deps: Deps) -> SecurityHandle {
         snapshots_dir,
         failures: VecDeque::new(),
         offline_warned: HashSet::new(),
+        last: HashMap::new(),
         #[cfg(feature = "webhook")]
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
@@ -510,8 +511,86 @@ struct Engine {
     /// Mauvais codes récents (anti-essais à la chaîne).
     failures: VecDeque<Instant>,
     offline_warned: HashSet<EntityId>,
+    /// Le dernier état vu de chaque capteur : sert à rattraper ce qui aurait été manqué.
+    last: HashMap<EntityId, crate::model::State>,
     #[cfg(feature = "webhook")]
     http: reqwest::Client,
+}
+
+/// Une ligne du journal de l'alarme. Le moteur et les photos écrivent chacun leur tour.
+fn write_log(settings: &Settings, kind: &str, message: String, snapshot: Option<String>) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    tracing::info!("alarme : {message}");
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut log: Vec<LogEntry> = settings.get(LOG_KEY).unwrap_or_default();
+    log.insert(
+        0,
+        LogEntry {
+            at: Utc::now(),
+            kind: kind.into(),
+            message,
+            snapshot,
+        },
+    );
+    log.truncate(LOG_MAX);
+    let _ = settings.set(LOG_KEY, &log);
+}
+
+/// Les photos des caméras, prises hors du moteur de l'alarme.
+struct Photos {
+    settings: Arc<Settings>,
+    dir: PathBuf,
+    #[cfg(feature = "webhook")]
+    http: reqwest::Client,
+}
+
+impl Photos {
+    /// Toutes les caméras en même temps : une seule en panne ne retarde pas les autres.
+    async fn take(&self, cams: Vec<Camera>) -> Vec<(Camera, Result<String, String>)> {
+        futures_util::future::join_all(cams.into_iter().map(|c| async {
+            let r = self.capture(&c).await;
+            (c, r)
+        }))
+        .await
+    }
+
+    fn log(&self, message: String, snapshot: Option<String>) {
+        write_log(&self.settings, "snapshot", message, snapshot);
+    }
+
+    #[cfg(feature = "webhook")]
+    async fn capture(&self, camera: &Camera) -> Result<String, String> {
+        let resp = self
+            .http
+            .get(&camera.snapshot_url)
+            .send()
+            .await
+            .map_err(|e| format!("injoignable ({e})"))?;
+        if !resp.status().is_success() {
+            return Err(format!("réponse {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+            return Err("ce n'est pas une image JPEG".into());
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let name = format!(
+            "{}-{}.jpg",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            slugify(&camera.name)
+        );
+        std::fs::write(self.dir.join(&name), &bytes).map_err(|e| e.to_string())?;
+        for old in list_snapshots(&self.dir).into_iter().skip(SNAPSHOTS_MAX) {
+            let _ = std::fs::remove_file(self.dir.join(old));
+        }
+        self.log(format!("Photo : {}", camera.name), Some(name.clone()));
+        Ok(name)
+    }
+
+    #[cfg(not(feature = "webhook"))]
+    async fn capture(&self, _camera: &Camera) -> Result<String, String> {
+        Err("Heim a été compilé sans accès HTTP (fonction webhook)".into())
+    }
 }
 
 fn instant_at(at: DateTime<Utc>) -> tokio::time::Instant {
@@ -538,6 +617,7 @@ fn is_on(value: &Value) -> bool {
 impl Engine {
     async fn run(mut self, mut rx: mpsc::Receiver<Msg>) {
         let mut bus_rx = self.bus.subscribe();
+        self.remember().await;
         // Délai dépassé pendant que Heim était arrêté.
         self.on_deadline().await;
         loop {
@@ -553,8 +633,13 @@ impl Engine {
                     }
                     Ok(Event::SettingsChanged { key }) if key == CONFIG_KEY => {
                         self.config = self.settings.get(CONFIG_KEY).unwrap_or_default();
+                        self.remember().await;
                     }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("alarme : {n} évènements manqués, capteurs relus");
+                        self.catch_up().await;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
                 _ = async {
@@ -563,6 +648,32 @@ impl Engine {
                         None => std::future::pending().await,
                     }
                 } => self.on_deadline().await,
+            }
+        }
+    }
+
+    /// Retient l'état des capteurs pas encore vus, sans réagir.
+    async fn remember(&mut self) {
+        for s in self.config.sensors.clone() {
+            if !self.last.contains_key(&s.entity_id)
+                && let Some(st) = self.registry.get(&s.entity_id).await.and_then(|e| e.state)
+            {
+                self.last.insert(s.entity_id, st);
+            }
+        }
+    }
+
+    /// Des évènements se sont perdus : une porte a pu s'ouvrir sans qu'on l'entende. Chaque
+    /// capteur est relu et comparé au dernier état vu.
+    async fn catch_up(&mut self) {
+        self.config = self.settings.get(CONFIG_KEY).unwrap_or_default();
+        for s in self.config.sensors.clone() {
+            let Some(new) = self.registry.get(&s.entity_id).await.and_then(|e| e.state) else {
+                continue;
+            };
+            let old = self.last.get(&s.entity_id).cloned();
+            if old.as_ref() != Some(&new) {
+                self.on_state(&s.entity_id, old.as_ref(), &new).await;
             }
         }
     }
@@ -629,18 +740,22 @@ impl Engine {
                     let _ = reply.send(Err("aucune caméra".into()));
                     return;
                 }
-                let mut names = Vec::new();
-                let mut errors = Vec::new();
-                for c in &cams {
-                    match self.capture(c).await {
-                        Ok(n) => names.push(n),
-                        Err(e) => errors.push(format!("{} : {e}", c.name)),
+                // À part : une caméra lente ne rend pas l'alarme sourde.
+                let photos = self.photos();
+                tokio::spawn(async move {
+                    let mut names = Vec::new();
+                    let mut errors = Vec::new();
+                    for (c, r) in photos.take(cams).await {
+                        match r {
+                            Ok(n) => names.push(n),
+                            Err(e) => errors.push(format!("{} : {e}", c.name)),
+                        }
                     }
-                }
-                let _ = reply.send(if names.is_empty() {
-                    Err(errors.join(" ; "))
-                } else {
-                    Ok(names)
+                    let _ = reply.send(if names.is_empty() {
+                        Err(errors.join(" ; "))
+                    } else {
+                        Ok(names)
+                    });
                 });
             }
         }
@@ -861,6 +976,7 @@ impl Engine {
         let Some(role) = self.config.role_of(entity_id).cloned() else {
             return;
         };
+        self.last.insert(entity_id.to_string(), new.clone());
         let active = matches!(
             self.status.phase,
             Phase::Arming | Phase::Armed | Phase::Pending
@@ -995,15 +1111,16 @@ impl Engine {
         self.send(&title, message, Level::Urgent);
         self.save();
         if !self.config.cameras.is_empty() {
-            for c in self.config.cameras.clone() {
-                if let Err(e) = self.capture(&c).await {
-                    self.log(
-                        "snapshot",
-                        format!("{} : photo impossible ({e})", c.name),
-                        None,
-                    );
+            // À part : pendant les photos, l'alarme écoute toujours les capteurs et le code.
+            let photos = self.photos();
+            let cams = self.config.cameras.clone();
+            tokio::spawn(async move {
+                for (c, r) in photos.take(cams).await {
+                    if let Err(e) = r {
+                        photos.log(format!("{} : photo impossible ({e})", c.name), None);
+                    }
                 }
-            }
+            });
         }
     }
 
@@ -1029,45 +1146,13 @@ impl Engine {
         }
     }
 
-    #[cfg(feature = "webhook")]
-    async fn capture(&mut self, camera: &Camera) -> Result<String, String> {
-        let resp = self
-            .http
-            .get(&camera.snapshot_url)
-            .send()
-            .await
-            .map_err(|e| format!("injoignable ({e})"))?;
-        if !resp.status().is_success() {
-            return Err(format!("réponse {}", resp.status()));
+    fn photos(&self) -> Photos {
+        Photos {
+            settings: self.settings.clone(),
+            dir: self.snapshots_dir.clone(),
+            #[cfg(feature = "webhook")]
+            http: self.http.clone(),
         }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-            return Err("ce n'est pas une image JPEG".into());
-        }
-        std::fs::create_dir_all(&self.snapshots_dir).map_err(|e| e.to_string())?;
-        let name = format!(
-            "{}-{}.jpg",
-            chrono::Local::now().format("%Y%m%d-%H%M%S"),
-            slugify(&camera.name)
-        );
-        std::fs::write(self.snapshots_dir.join(&name), &bytes).map_err(|e| e.to_string())?;
-        for old in list_snapshots(&self.snapshots_dir)
-            .into_iter()
-            .skip(SNAPSHOTS_MAX)
-        {
-            let _ = std::fs::remove_file(self.snapshots_dir.join(old));
-        }
-        self.log(
-            "snapshot",
-            format!("Photo : {}", camera.name),
-            Some(name.clone()),
-        );
-        Ok(name)
-    }
-
-    #[cfg(not(feature = "webhook"))]
-    async fn capture(&mut self, _camera: &Camera) -> Result<String, String> {
-        Err("Heim a été compilé sans accès HTTP (fonction webhook)".into())
     }
 
     fn send(&self, title: &str, message: String, level: Level) {
@@ -1084,19 +1169,7 @@ impl Engine {
     }
 
     fn log(&self, kind: &str, message: String, snapshot: Option<String>) {
-        tracing::info!("alarme : {message}");
-        let mut log: Vec<LogEntry> = self.settings.get(LOG_KEY).unwrap_or_default();
-        log.insert(
-            0,
-            LogEntry {
-                at: Utc::now(),
-                kind: kind.into(),
-                message,
-                snapshot,
-            },
-        );
-        log.truncate(LOG_MAX);
-        let _ = self.settings.set(LOG_KEY, &log);
+        write_log(&self.settings, kind, message, snapshot);
     }
 
     fn save(&self) {

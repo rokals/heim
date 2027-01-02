@@ -682,12 +682,10 @@ impl Usage {
             .map(|((l, h), (a, c))| (l, h, local(h).format("%Y-%m-%d").to_string(), a, c))
             .collect();
         core.history.add_usage(&rows);
-        if let Ok(bytes) = kept {
-            let tmp = self.path.with_extension("json.tmp");
-            let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path));
-            if let Err(e) = done {
-                tracing::warn!("consommations : {e}");
-            }
+        if let Ok(bytes) = kept
+            && let Err(e) = crate::sysfiles::replace_file(&self.path, &bytes)
+        {
+            tracing::warn!("consommations : {e}");
         }
     }
 }

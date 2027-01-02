@@ -1,6 +1,6 @@
 [package]
 name = "heim"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Heim - noyau domotique léger en Rust (cible : Raspberry Pi Zero 2 W, 512 Mo)"
@@ -28,6 +28,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["serde", "c
 futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 rumqttc = { version = "0.25.1", default-features = false }
+# Plusieurs lectures de l'API en un aller-retour (déjà dans axum).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # La page envoyée compressée aux téléphones.
 flate2 = "1"
 # Les gabarits des appareils MQTT (Tasmota, ESPHome, Shelly…), écrits pour Home Assistant.
@@ -40,9 +42,9 @@ yaml_serde = "0.10"
 # Sauvegarde de Zigbee2MQTT (zip) reprise depuis Home Assistant ou un autre broker.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # QR codes des pages de plugins.
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 sha2 = "0.11"

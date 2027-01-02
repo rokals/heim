@@ -458,7 +458,9 @@ impl Updater {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let new = exe.with_extension("new");
         let prev = exe.with_extension("prev");
-        std::fs::write(&new, &bin).map_err(|e| format!("écriture impossible : {e}"))?;
+        // Gravé avant le remplacement : une coupure de courant ne laisse pas une box sans Heim.
+        crate::sysfiles::write_synced(&new, &bin)
+            .map_err(|e| format!("écriture impossible : {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

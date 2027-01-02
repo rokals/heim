@@ -702,9 +702,7 @@ impl Weather {
         let Ok(bytes) = serde_json::to_vec(&*self.lock()) else {
             return;
         };
-        let tmp = self.path.with_extension("json.tmp");
-        let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path));
-        if let Err(e) = done {
+        if let Err(e) = crate::sysfiles::replace_file(&self.path, &bytes) {
             tracing::warn!("météo non gardée : {e}");
         }
     }

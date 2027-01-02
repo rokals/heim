@@ -163,12 +163,21 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Bus {
     tx: broadcast::Sender<Event>,
+    /// L'état de chaque connexion. Rangé ici plutôt que reconstruit en écoutant le bus : même
+    /// si des évènements se perdent, il reste juste.
+    statuses: Statuses,
 }
+
+/// Connexion → `{ status, detail, since }`.
+pub type Statuses = Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>;
 
 impl Bus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity);
-        Self { tx }
+        Self {
+            tx,
+            statuses: Default::default(),
+        }
     }
 
     /// Publie sans jamais bloquer ; personne à l'écoute n'est pas une erreur.
@@ -180,7 +189,30 @@ impl Bus {
         self.tx.subscribe()
     }
 
+    pub fn statuses(&self) -> Statuses {
+        self.statuses.clone()
+    }
+
     pub fn integration_status(&self, name: &str, status: IntegrationState, detail: Option<String>) {
+        {
+            let mut all = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+            let now = serde_json::json!(status);
+            // Une connexion qui réessaie en boucle ne redit pas la même chose à chaque tour.
+            if all
+                .get(name)
+                .is_some_and(|s| s["status"] == now && s["detail"] == serde_json::json!(detail))
+            {
+                return;
+            }
+            let since = match all.get(name) {
+                Some(s) if s["status"] == now => s["since"].clone(),
+                _ => serde_json::json!(chrono::Utc::now()),
+            };
+            all.insert(
+                name.to_string(),
+                serde_json::json!({ "status": now, "detail": detail, "since": since }),
+            );
+        }
         self.publish(Event::IntegrationStatus {
             name: name.to_string(),
             status,

@@ -903,8 +903,17 @@ impl Plugins {
                 ev = bus.recv(), if native => match ev {
                     Ok(ev) => session.from_bus(ev),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!("plugin {} : {n} événements perdus", p.id);
-                        None
+                        tracing::warn!("plugin {} : {n} événements perdus, ordres en attente renvoyés", p.id);
+                        let mut waiting = job.core.registry.waiting(&p.id).await;
+                        let last = waiting.pop();
+                        for w in waiting {
+                            if let Some(m) = &mouth
+                                && let Err(e) = m.say(plugin_host::order(w))
+                            {
+                                return e;
+                            }
+                        }
+                        last.map(plugin_host::order)
                     }
                     Err(_) => return "Heim s'arrête".into(),
                 },

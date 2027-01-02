@@ -456,7 +456,10 @@ impl Engine {
                     None => break,
                 },
                 ev = bus_rx.recv() => match ev {
-                    Ok(Event::SettingsChanged { key }) if key == CONFIG_KEY => {
+                    // En retard : on ne sait pas si le réglage a changé, on le relit.
+                    ev @ (Ok(Event::SettingsChanged { .. }) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)))
+                        if !matches!(&ev, Ok(Event::SettingsChanged { key }) if key != CONFIG_KEY) =>
+                    {
                         self.config = self.deps.settings.get::<PresenceConfig>(CONFIG_KEY).unwrap_or_default().normalized();
                         self.sync_entities().await;
                         self.evaluate().await;

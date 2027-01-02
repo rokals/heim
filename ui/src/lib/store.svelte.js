@@ -136,8 +136,50 @@ export function toast(text, kind = 'info') {
 // morte, elles bloqueraient les suivantes (le navigateur n'en garde que six par box).
 const flying = new Set();
 
-/** Une lecture de fond : vite, ou rien. Un second essai part sur une connexion neuve. */
-async function quick(path) {
+// Lectures demandées dans le même instant : elles partent ensemble, en un seul aller-retour.
+let waiting = null;
+
+/** Une lecture de fond, groupée avec ses voisines. */
+function quick(path) {
+  if (!waiting) {
+    const all = (waiting = new Map());
+    queueMicrotask(() => {
+      waiting = null;
+      readAll(all);
+    });
+  }
+  const same = waiting.get(path);
+  if (same) return same.promise;
+  const one = Promise.withResolvers ? Promise.withResolvers() : deferred();
+  waiting.set(path, one);
+  return one.promise;
+}
+
+function deferred() {
+  const d = {};
+  d.promise = new Promise((resolve, reject) => Object.assign(d, { resolve, reject }));
+  return d;
+}
+
+async function readAll(all) {
+  const paths = [...all.keys()];
+  if (paths.length === 1) return read(paths[0]).then(all.get(paths[0]).resolve, all.get(paths[0]).reject);
+  let answers;
+  try {
+    answers = await read('/batch?' + paths.join('&'));
+  } catch (e) {
+    for (const one of all.values()) one.reject(e);
+    return;
+  }
+  for (const [path, one] of all) {
+    const { status = 0, body = null } = answers?.[path] ?? {};
+    if (status >= 200 && status < 300) one.resolve(body);
+    else one.reject(Object.assign(new Error(body?.error || tr("Erreur {status}", { status })), { status, data: body }));
+  }
+}
+
+/** Vite, ou rien. Un second essai part sur une connexion neuve. */
+async function read(path) {
   try {
     return await api(path, { ms: 4000, background: true });
   } catch (e) {
@@ -338,36 +380,24 @@ async function rescue() {
   location.reload();
 }
 
+/**
+ * Ouvre la connexion directe. Un téléphone qui sort de pause laisse parfois une tentative sans
+ * réponse, sans le dire : les premiers essais sont courts. (Inutile d'en lancer plusieurs de
+ * front : un navigateur n'ouvre qu'une connexion directe à la fois vers la même box.)
+ */
 function openSocket() {
+  const mine = attempt;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const query = token ? '?token=' + encodeURIComponent(token) : '';
   ws = new WebSocket(`${proto}://${location.host}/api/ws${query}`);
   lastMessage = Date.now();
   // Ouverte ne suffit pas : on attend les états, premier message de la box.
   let spoke = false;
-  const deadline = setTimeout(() => !spoke && again(), patience(tries));
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'hello', target_id: deviceId(), name: deviceLabel(), kind: deviceKind(), lang: currentLang() }));
-    for (const [id, o] of Object.entries(lost)) {
-      clearTimeout(o.timer);
-      delete lost[id];
-      send(id, o.action, o.extra);
-    }
-    loadMe();
-    if (!home.setup) loadSetup();
-    refreshIntegrations();
-    loadBoards();
-    loadScreen();
-    loadLook();
-    loadSun();
-    loadWeather();
-    loadUsage();
-    if (isMember()) loadAutomations();
-    loadSecurity();
-    loadCenter();
-    loadLayout();
-    if (isMember()) loadPairing();
-  };
+  const deadline = setTimeout(() => !spoke && again(50), patience(tries));
+  // Ça tarde : en attendant, les états sont lus par une requête ordinaire.
+  setTimeout(() => {
+    if (mine === attempt && !spoke && home.loaded) refreshEntities();
+  }, 500);
   ws.onclose = () => {
     clearTimeout(deadline);
     // Un refus d'accès ressemble à une simple coupure : on vérifie, sans attendre la réponse.
@@ -381,7 +411,32 @@ function openSocket() {
     spoke = true;
     clearTimeout(deadline);
     arrived();
+    greet();
   };
+}
+
+/** Se présente, envoie les ordres gardés, puis lit le reste de la maison. */
+function greet() {
+  ws.send(JSON.stringify({ type: 'hello', target_id: deviceId(), name: deviceLabel(), kind: deviceKind(), lang: currentLang() }));
+  for (const [id, o] of Object.entries(lost)) {
+    clearTimeout(o.timer);
+    delete lost[id];
+    send(id, o.action, o.extra);
+  }
+  loadMe();
+  if (!home.setup) loadSetup();
+  refreshIntegrations();
+  loadBoards();
+  loadScreen();
+  loadLook();
+  loadSun();
+  loadWeather();
+  loadUsage();
+  if (isMember()) loadAutomations();
+  loadSecurity();
+  loadCenter();
+  loadLayout();
+  if (isMember()) loadPairing();
 }
 
 /** Les états sont là : tout est à jour. */
@@ -920,12 +975,14 @@ async function newPage(id) {
   location.reload();
 }
 
+// Les changements arrivent en direct. Cette relecture ne sert qu'aux « vu il y a… » et à la qualité
+// du signal, qui bougent sans cesse et ne sont pas envoyés un par un : inutile écran éteint.
 setInterval(() => {
-  if (!home.connected) return;
-  refreshEntities();
-  // L'iPhone peut fermer l'appli sans prévenir : on garde la maison au fur et à mesure.
-  remember();
-}, 60_000);
+  if (home.connected && document.visibilityState === 'visible') refreshEntities();
+}, 300_000);
+
+// L'iPhone peut fermer l'appli sans prévenir : on garde la maison au fur et à mesure.
+setInterval(() => home.connected && remember(), 60_000);
 
 // ---- Centre de notifications ----------------------------------------------------------
 

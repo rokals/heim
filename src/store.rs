@@ -366,7 +366,17 @@ fn flush(conn: &mut Connection, pending: &mut Pending) {
         return;
     }
     let batch = std::mem::take(pending);
-    if let Err(e) = write_batch(conn, &batch) {
+    // Un réglage, un minuteur, l'alarme activée : gravé tout de suite, même si le courant saute
+    // l'instant d'après. Les états des appareils, eux, se relisent : ils ménagent la carte SD.
+    let solid = !batch.config.is_empty();
+    if solid {
+        let _ = conn.pragma_update(None, "synchronous", "FULL");
+    }
+    let done = write_batch(conn, &batch);
+    if solid {
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    }
+    if let Err(e) = done {
         tracing::error!("store: échec d'écriture: {e:#}");
     }
 }

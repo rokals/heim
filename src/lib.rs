@@ -205,7 +205,7 @@ pub struct Core {
     /// Appairage Zigbee : ouvert jusqu'à quand, appareils arrivés récemment.
     pub pairing: Arc<std::sync::Mutex<Pairing>>,
     /// Dernier état connu de chaque intégration (Zigbee connecté, en échec...).
-    pub integrations: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
+    pub integrations: bus::Statuses,
     pub data_dir: PathBuf,
     pub started: std::time::Instant,
     zigbee: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -339,8 +339,7 @@ impl Core {
         updater.confirm_after_start();
         let pairing = Arc::new(std::sync::Mutex::new(Pairing::default()));
         spawn_pairing_tracker(&bus, pairing.clone());
-        let integrations = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
-        spawn_integration_tracker(&bus, integrations.clone());
+        let integrations = bus.statuses();
         spawn_timer_announcer(&bus, registry.clone(), notify.clone());
 
         // Première fois avec des variables d'environnement : on les reprend dans les réglages,
@@ -457,27 +456,20 @@ impl Core {
     /// Premier démarrage : le broker intégré s'allume, sauf si Zigbee2MQTT est déjà branché sur
     /// un broker ailleurs (Home Assistant). Ensuite, il suit ses réglages.
     fn init_broker(&self, default_on: bool) {
-        let wanted: broker::BrokerSettings = match self.settings.get(broker::SETTINGS_KEY) {
-            Some(b) => b,
-            None => {
-                let z: Option<Zigbee2MqttSettings> = self.settings.get(settings::ZIGBEE2MQTT);
-                let external = z
-                    .as_ref()
-                    .is_some_and(|z| !z.host.trim().is_empty() && !is_local_host(&z.host));
-                let b = broker::BrokerSettings {
-                    enabled: default_on && !external,
-                    ..Default::default()
-                };
-                let _ = self.settings.set(broker::SETTINGS_KEY, &b);
-                b
-            }
-        };
-        let _ = wanted;
-        // Les réglages sont relus au moment d'écouter : un changement arrivé entre-temps gagne.
-        let (broker, settings) = (self.broker.clone(), self.settings.clone());
+        if self.settings.get_raw(broker::SETTINGS_KEY).is_none() {
+            let z: Option<Zigbee2MqttSettings> = self.settings.get(settings::ZIGBEE2MQTT);
+            let external = z
+                .as_ref()
+                .is_some_and(|z| !z.host.trim().is_empty() && !is_local_host(&z.host));
+            let b = broker::BrokerSettings {
+                enabled: default_on && !external,
+                ..Default::default()
+            };
+            let _ = self.settings.set(broker::SETTINGS_KEY, &b);
+        }
+        let core = self.clone();
         tokio::spawn(async move {
-            let wanted = settings.get(broker::SETTINGS_KEY).unwrap_or_default();
-            let _ = broker.apply(wanted).await;
+            let _ = core.apply_broker_settings().await;
         });
     }
 
@@ -495,9 +487,9 @@ impl Core {
 
     /// Réglages du broker changés depuis l'interface.
     pub async fn apply_broker_settings(&self) -> Result<(), String> {
-        let wanted: broker::BrokerSettings =
-            self.settings.get(broker::SETTINGS_KEY).unwrap_or_default();
-        self.broker.apply(wanted).await
+        self.broker
+            .apply_latest(|| self.settings.get(broker::SETTINGS_KEY).unwrap_or_default())
+            .await
     }
 
     /// (Re)lance ou arrête l'écran branché sur la box, selon ses réglages.
@@ -913,31 +905,6 @@ fn spawn_push_cleanup(bus: &Bus, notify: Arc<Notifier>) {
         loop {
             match rx.recv().await {
                 Ok(bus::Event::PushExpired { target_id }) => notify.unsubscribe(&target_id),
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-}
-
-fn spawn_integration_tracker(
-    bus: &Bus,
-    map: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
-) {
-    let mut rx = bus.subscribe();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(bus::Event::IntegrationStatus {
-                    name,
-                    status,
-                    detail,
-                }) => {
-                    let entry = serde_json::json!({ "status": status, "detail": detail, "since": chrono::Utc::now() });
-                    map.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(name, entry);
-                }
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }

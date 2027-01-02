@@ -58,9 +58,12 @@ fn device_key(e: &EntityView) -> String {
 
 pub fn spawn(registry: RegistryHandle, notify: Arc<Notifier>, settings: Arc<Settings>, bus: &Bus) {
     let mut rx = bus.subscribe();
+    let statuses = bus.statuses();
     tokio::spawn(async move {
         let mut low_battery: HashSet<String> = HashSet::new();
         let mut silent: HashSet<String> = HashSet::new();
+        // Détecteurs d'eau mouillés, déjà signalés.
+        let mut wet: HashSet<String> = HashSet::new();
         let mut sweep = tokio::time::interval(SWEEP_EVERY);
         sweep.tick().await;
         // Intégrations décrochées : depuis quand, et prévenu ou pas encore.
@@ -105,7 +108,11 @@ pub fn spawn(registry: RegistryHandle, notify: Arc<Notifier>, settings: Arc<Sett
                                     low_battery.remove(&key);
                                 }
                             }
-                            "water_leak" if cfg.leak && new.value == "on" => {
+                            "water_leak" if new.value != "on" => {
+                                wet.remove(&entity_id);
+                            }
+                            // Une fois par fuite, pas à chaque nouvelle du même capteur.
+                            "water_leak" if cfg.leak && wet.insert(entity_id.clone()) => {
                                 send("Fuite d'eau", format!("{} détecte de l'eau !", device_name(&e)), Level::Urgent);
                             }
                             _ => {}
@@ -127,13 +134,34 @@ pub fn spawn(registry: RegistryHandle, notify: Arc<Notifier>, settings: Arc<Sett
                         }
                         IntegrationState::Starting => {}
                     },
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(n)) => {
+                        tracing::warn!("alertes : {n} évènements manqués, détecteurs d'eau relus");
+                        let cfg: AlertSettings = settings.get_or_default(settings::ALERTS);
+                        for e in registry.snapshot().await {
+                            if e.meta.hidden || kind(&e) != "water_leak" {
+                                continue;
+                            }
+                            if e.state.as_ref().is_none_or(|s| s.value != "on") {
+                                wet.remove(&e.meta.entity_id);
+                            } else if cfg.leak && wet.insert(e.meta.entity_id.clone()) {
+                                send("Fuite d'eau", format!("{} détecte de l'eau !", device_name(&e)), Level::Urgent);
+                            }
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 _ = minute.tick() => {
                     let cfg: AlertSettings = settings.get_or_default(settings::ALERTS);
                     if !cfg.integrations {
                         continue;
+                    }
+                    // Un retour manqué ne doit pas faire sonner pour une connexion qui marche.
+                    {
+                        let now = statuses.lock().unwrap_or_else(|e| e.into_inner());
+                        down.retain(|name, (_, warned)| {
+                            *warned || now.get(name).is_none_or(|s| s["status"] != "connected")
+                        });
                     }
                     for (name, (since, warned)) in down.iter_mut() {
                         if !*warned && since.elapsed() >= INTEGRATION_GRACE {

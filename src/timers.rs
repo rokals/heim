@@ -262,7 +262,18 @@ impl Engine {
                             }
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(n)) => {
+                        // Éteint à la main pendant ce temps : sa minuterie automatique s'arrête.
+                        tracing::warn!("minuteries : {n} évènements manqués, appareils relus");
+                        for e in self.registry.snapshot().await {
+                            let id = auto_timer_id(&e.meta.entity_id);
+                            let active = matches!(self.timers.get(&id).map(|t| &t.status), Some(TimerStatus::Running { .. } | TimerStatus::Paused { .. }));
+                            if active && e.desired.is_none() && e.state.is_some_and(|s| s.value == "off") {
+                                let _ = self.control(&id, TimerOp::Cancel).await;
+                            }
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 _ = sleep => self.finish_due().await,

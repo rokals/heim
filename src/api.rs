@@ -424,6 +424,11 @@ pub fn router(core: Core, token: Option<String>, port: u16) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), auth))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "route inconnue".into()) })
         .layer(middleware::from_fn(translate_errors));
+    let inner = api.clone().with_state(state.clone());
+    let api = api.route(
+        "/batch",
+        get(move |q: axum::extract::RawQuery, h: HeaderMap| batch(inner.clone(), q.0, h)),
+    );
 
     Router::new()
         .route("/", get(|h: HeaderMap| async move { page(&h, true) }))
@@ -639,6 +644,58 @@ async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Resp
             ApiError(StatusCode::UNAUTHORIZED, "connexion requise".into()).into_response()
         }
     }
+}
+
+/// Au plus tant de lectures dans un seul paquet.
+const BATCH_MAX: usize = 24;
+
+/// Plusieurs lectures en un aller-retour : `/batch?/sun&/weather&/center`. À l'ouverture,
+/// l'appli en a une douzaine à faire, et un téléphone n'ouvre que six connexions à la fois.
+/// Chacune repasse par les mêmes contrôles d'accès que si elle venait seule.
+async fn batch(api: Router, query: Option<String>, headers: HeaderMap) -> Response {
+    use tower::ServiceExt;
+    let query = query.unwrap_or_default();
+    let paths: Vec<&str> = query.split('&').filter(|p| p.starts_with('/')).collect();
+    if paths.is_empty() || paths.len() > BATCH_MAX {
+        return bad_request(format!("entre 1 et {BATCH_MAX} lectures")).into_response();
+    }
+    let reads = paths.into_iter().map(|path| {
+        let (api, headers) = (api.clone(), headers.clone());
+        async move {
+            let mut req = axum::extract::Request::new(axum::body::Body::empty());
+            *req.headers_mut() = headers;
+            let Ok(uri) = path.parse() else {
+                return (path, json!({ "status": 400 }));
+            };
+            *req.uri_mut() = uri;
+            let Ok(res) = api.oneshot(req).await;
+            let status = res.status().as_u16();
+            // Seulement du JSON : ni image, ni sauvegarde.
+            let json = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
+            let body = match json {
+                true => axum::body::to_bytes(res.into_body(), 8 * 1024 * 1024)
+                    .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
+                false => None,
+            };
+            (path, json!({ "status": status, "body": body }))
+        }
+    });
+    let all: serde_json::Map<String, Value> = futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .map(|(p, v)| (p.to_string(), v))
+        .collect();
+    // Session expirée : même réponse que pour une lecture seule, l'appli ouvre l'écran de connexion.
+    let read = |v: &Value| v["status"].as_u64().is_some_and(|s| s < 300);
+    if all.values().any(|v| v["status"] == 401) && !all.values().any(read) {
+        return ApiError(StatusCode::UNAUTHORIZED, "connexion requise".into()).into_response();
+    }
+    Json(all).into_response()
 }
 
 fn rss_kib() -> Option<u64> {
@@ -996,10 +1053,36 @@ async fn inbox(
 async fn ws_upgrade(
     axum::Extension(caller): axum::Extension<Caller>,
     State(app): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| ws_session(socket, app, caller))
+        .on_upgrade(move |socket| ws_session(socket, app, caller, headers, query))
+}
+
+/// Ce qu'un écran reçoit. Les demandes internes ne sortent jamais ; un invité ne voit ni le
+/// journal, ni les automatismes, ni le réseau Zigbee (comme pour les routes de l'API).
+fn may_hear(role: Role, ev: &Event) -> bool {
+    match ev {
+        Event::CommandRequested { .. }
+        | Event::CommandNoted { .. }
+        | Event::ZigbeePermitJoin { .. }
+        | Event::ZigbeeMapRequest
+        | Event::ZigbeeMap { .. }
+        | Event::DeviceSet { .. }
+        | Event::DeviceAction { .. } => false,
+        Event::Log { .. }
+        | Event::AutomationRan { .. }
+        | Event::AutomationSkipped { .. }
+        | Event::ZigbeeBridge { .. }
+        | Event::ZigbeeBridgeOnline { .. }
+        | Event::ZigbeeResponse { .. }
+        | Event::ZigbeeMapChanged
+        | Event::ZigbeeDevice { .. }
+        | Event::DeviceEvent { .. } => role >= Role::Member,
+        _ => true,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1034,7 +1117,17 @@ async fn snapshot_msg(app: &AppState) -> Message {
     )
 }
 
-async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
+async fn ws_session(
+    socket: WebSocket,
+    app: AppState,
+    mut caller: Caller,
+    headers: HeaderMap,
+    query: Option<String>,
+) {
+    // Un compte supprimé, déconnecté ou changé de rôle pendant que l'appli reste ouverte : la
+    // connexion suit, au lieu de garder les droits du premier jour.
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(10));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let (mut tx, mut rx) = socket.split();
     let mut events = app.core.bus.subscribe();
     let mut target_id: Option<String> = None;
@@ -1049,9 +1142,15 @@ async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
 
     loop {
         tokio::select! {
+            _ = check.tick() => {
+                match identify(&app, &headers, query.as_deref()) {
+                    Some(c) => caller = c,
+                    None => break,
+                }
+            }
             ev = events.recv() => {
                 let out = match ev {
-                    Ok(Event::CommandRequested { .. } | Event::CommandNoted { .. }) => continue,
+                    Ok(ev) if !may_hear(caller.role, &ev) => continue,
                     Ok(Event::Notification { target_id: to, notification }) => {
                         if target_id.as_deref() != Some(to.as_str()) {
                             continue;
@@ -1092,6 +1191,10 @@ async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     Some(Ok(_)) => continue,
                 };
+                match identify(&app, &headers, query.as_deref()) {
+                    Some(c) => caller = c,
+                    None => break,
+                }
                 let reply = match serde_json::from_str::<ClientMsg>(text.as_str()) {
                     Ok(ClientMsg::Hello { target_id: id, name, kind, lang: l }) => {
                         if let Some(l) = crate::i18n::known(l.as_deref()) {
@@ -1112,7 +1215,7 @@ async fn ws_session(socket: WebSocket, app: AppState, caller: Caller) {
                     Ok(ClientMsg::Command { entity_id, .. }) if !may_command(caller.role, &entity_id) => {
                         json!({ "type": "error", "entity_id": entity_id, "error": tr(lang, "réservé aux membres") })
                     }
-                    Ok(ClientMsg::Command { entity_id, .. }) if caller.user.as_ref().and_then(|u| app.core.accounts.get(&u.id)).is_some_and(|u| !u.may_control(&entity_id)) => {
+                    Ok(ClientMsg::Command { entity_id, .. }) if caller.user.as_ref().is_some_and(|u| !u.may_control(&entity_id)) => {
                         json!({ "type": "error", "entity_id": entity_id, "error": tr(lang, "cet appareil est en lecture seule pour votre compte") })
                     }
                     Ok(ClientMsg::Command { entity_id, action }) => match app.core.registry.command(&entity_id, action, &crate::api_life::actor(&caller)).await {

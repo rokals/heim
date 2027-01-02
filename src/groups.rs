@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::bus::{Bus, Event};
-use crate::model::{Attributes, Category, Domain, EntityId, EntityMeta, State, slugify};
+use crate::model::{Attributes, Category, Domain, EntityId, EntityMeta, State, Target, slugify};
 use crate::registry::RegistryHandle;
 use crate::settings::Settings;
 
@@ -93,6 +93,20 @@ pub fn compute(
     (value, attrs, available)
 }
 
+/// Un ordre donné au groupe va à chacun de ses membres.
+async fn apply(registry: &RegistryHandle, g: &Group, target: &Target) {
+    let source = format!("group:{}", g.id);
+    for m in &g.members {
+        let mut t = target.clone();
+        // Une prise ne connaît pas la luminosité.
+        if m.starts_with("switch.") {
+            t.brightness = None;
+            t.color_temp = None;
+        }
+        registry.apply(m, t, &source).await;
+    }
+}
+
 pub fn spawn(registry: RegistryHandle, bus: &Bus, settings: Arc<Settings>) {
     let mut rx = bus.subscribe();
     tokio::spawn(async move {
@@ -130,16 +144,7 @@ pub fn spawn(registry: RegistryHandle, bus: &Bus, settings: Arc<Settings>) {
                     else {
                         continue;
                     };
-                    let source = format!("group:{}", g.id);
-                    for m in &g.members {
-                        let mut t = target.clone();
-                        // Une prise ne connaît pas la luminosité.
-                        if m.starts_with("switch.") {
-                            t.brightness = None;
-                            t.color_temp = None;
-                        }
-                        registry.apply(m, t, &source).await;
-                    }
+                    apply(&registry, g, &target).await;
                 }
                 Ok(_) => {}
                 Err(RecvError::Lagged(_)) => {

@@ -179,6 +179,9 @@ struct State {
     clients: HashMap<String, Client>,
     retained: BTreeMap<String, (Bytes, QoS)>,
     dirty: bool,
+    /// Un sujet est apparu ou a disparu (un appareil annoncé, retiré) : à écrire sans tarder.
+    /// Une valeur qui change, elle, attend : elle sera redite, et la carte SD s'use.
+    soon: bool,
 }
 
 struct Inner {
@@ -238,7 +241,14 @@ impl Broker {
     /// Démarre, arrête ou relance l'écoute selon les réglages. Les clients déjà connectés
     /// sont déconnectés quand l'adresse change (ils se reconnectent d'eux-mêmes).
     pub async fn apply(&self, wanted: BrokerSettings) -> Result<(), String> {
+        self.apply_latest(move || wanted).await
+    }
+
+    /// Pareil, avec des réglages lus quand vient son tour : deux changements qui se croisent
+    /// finissent toujours sur le plus récent, jamais sur celui lu trop tôt.
+    pub async fn apply_latest(&self, read: impl FnOnce() -> BrokerSettings) -> Result<(), String> {
         let _one = self.inner.applying.lock().await;
+        let wanted = read();
         let previous = {
             let mut s = self
                 .inner
@@ -765,6 +775,7 @@ impl Broker {
             if p.payload.is_empty() {
                 if st.retained.remove(&p.topic).is_some() {
                     st.dirty = true;
+                    st.soon = true;
                 }
             } else if st.retained.len() < MAX_RETAINED || st.retained.contains_key(&p.topic) {
                 let changed = st
@@ -772,9 +783,12 @@ impl Broker {
                     .get(&p.topic)
                     .is_none_or(|(old, q)| old != &p.payload || *q != p.qos);
                 if changed {
-                    st.retained
-                        .insert(p.topic.clone(), (p.payload.clone(), p.qos));
+                    let new = st
+                        .retained
+                        .insert(p.topic.clone(), (p.payload.clone(), p.qos))
+                        .is_none();
                     st.dirty = true;
+                    st.soon |= new || p.topic.ends_with("/config");
                 }
             }
         }
@@ -830,17 +844,21 @@ impl Broker {
             return;
         }
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            let mut tick = tokio::time::interval(Duration::from_secs(3));
             tick.tick().await;
+            let mut round = 0u32;
             loop {
                 tick.tick().await;
                 let Some(inner) = me.upgrade() else { return };
                 let snapshot = {
                     let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if !st.dirty {
+                    round += 1;
+                    if !st.dirty || !st.soon && round < 10 {
                         continue;
                     }
+                    round = 0;
                     st.dirty = false;
+                    st.soon = false;
                     st.retained.clone()
                 };
                 let file = file.clone();
@@ -928,9 +946,8 @@ fn save_retained(file: &std::path::Path, map: &BTreeMap<String, (Bytes, QoS)>) {
     let Ok(raw) = serde_json::to_vec(&out) else {
         return;
     };
-    let tmp = file.with_extension("tmp");
-    if std::fs::write(&tmp, raw).is_ok() {
-        let _ = std::fs::rename(&tmp, file);
+    if let Err(e) = crate::sysfiles::replace_file(file, &raw) {
+        tracing::warn!("broker MQTT : messages retenus non gardés : {e}");
     }
 }
 

@@ -215,3 +215,52 @@ async fn armed_state_survives_a_restart() {
     assert_eq!(s.phase, Phase::Armed);
     assert_eq!(s.mode, Some(Mode::Away));
 }
+
+/// Noyée sous les messages, l'alarme en perd : la porte qui s'ouvre à ce moment-là compte quand même.
+#[tokio::test]
+async fn a_door_opened_during_a_flood_is_not_missed() {
+    let dir = temp_dir("flood");
+    let core = Core::start(&config(&dir)).unwrap();
+    setup(&core, 0, 0).await;
+    core.security.arm(Mode::Away, false, None).await.unwrap();
+    let flood = |n: usize| {
+        for _ in 0..n {
+            core.bus.publish(heim::bus::Event::CenterChanged);
+        }
+    };
+    flood(1000);
+    core.registry
+        .report(PORTE, json!("on"), Default::default(), true)
+        .await;
+    core.registry.get(PORTE).await.unwrap();
+    flood(1100);
+    wait_phase(&core, Phase::Triggered).await;
+    wait_value(&core, SIRENE, "on").await;
+}
+
+/// Une caméra qui ne répond pas ne doit pas empêcher d'arrêter l'alarme.
+#[tokio::test]
+async fn a_dead_camera_does_not_hold_the_alarm() {
+    let dir = temp_dir("camera");
+    // Accepte la connexion, ne répond jamais.
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/photo.jpg", dead.local_addr().unwrap());
+    let core = Core::start(&config(&dir)).unwrap();
+    setup(&core, 0, 0).await;
+    let mut cfg = core.security.config();
+    cfg.cameras = serde_json::from_value(json!([
+        {"name": "Entrée", "snapshot_url": url},
+        {"name": "Jardin", "snapshot_url": url}
+    ]))
+    .unwrap();
+    core.settings.set(heim::security::CONFIG_KEY, &cfg).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    core.security.arm(Mode::Away, false, None).await.unwrap();
+    set(&core, PORTE, "on").await;
+    wait_value(&core, SIRENE, "on").await;
+    tokio::time::timeout(Duration::from_secs(1), core.security.disarm(None))
+        .await
+        .expect("l'alarme n'écoute plus pendant les photos")
+        .unwrap();
+    wait_value(&core, SIRENE, "off").await;
+}

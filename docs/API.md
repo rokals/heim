@@ -132,6 +132,9 @@ PUT    /api/notify/targets/{id}          {"name": "ntfy", "kind": "webhook", "ur
 GET    /api/notify/inbox/{target}?after={id}
 ```
 
+`GET /api/batch?/sun&/weather&/center`: up to 24 reads in one round trip. The answer maps each path to
+`{ "status", "body" }`; each read goes through the same access checks as on its own.
+
 WebSocket `/api/ws`: a `snapshot` message on connection, then events (`state_changed`,
 `entity_updated`, `entity_removed`, `command_timeout`, `integration_status`, `notification`,
 `security`, `zigbee_bridge`, `zigbee_device`).

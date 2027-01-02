@@ -55,6 +55,11 @@ pub struct Said {
     pub detail: Option<String>,
 }
 
+/// Un ordre pour un appareil du plugin.
+pub fn order((entity_id, target): (crate::model::EntityId, crate::model::Target)) -> Value {
+    json!({ "type": "command", "entity_id": entity_id, "target": target })
+}
+
 pub struct Session<'a> {
     core: &'a Core,
     id: &'a str,
@@ -141,9 +146,7 @@ impl<'a> Session<'a> {
                 entity_id,
                 target,
                 ..
-            } if integration == self.id => {
-                Some(json!({ "type": "command", "entity_id": entity_id, "target": target }))
-            }
+            } if integration == self.id => Some(order((entity_id, target))),
             Event::DeviceSet {
                 integration,
                 device_id,

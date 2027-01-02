@@ -85,6 +85,24 @@ pub fn request_if_needed(data: &Path) {
     }
 }
 
+/// Remplace un fichier d'un coup : l'ancien reste entier tant que le nouveau n'est pas gravé sur
+/// la carte. Une coupure de courant laisse l'un ou l'autre, jamais un fichier vide.
+pub fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    write_synced(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Écrit un fichier et attend qu'il soit vraiment sur la carte.
+pub fn write_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
